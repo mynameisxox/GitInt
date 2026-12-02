@@ -16,10 +16,11 @@ from .collect.repo import analyze_repo
 from .collect.org import analyze_org
 from .collect.user import analyze_user
 from .config import Config
+from .export import SESSION, export_session, utc
 from .github import GitHubAPI, clone_repo, count_pr_refs, parse_repo_url, parse_user
 from .models import EntityType, Run, entity_id
 from .pivot.consensus import record_pivot, run_consensus_cmd
-from .scan.secrets import scan_secrets
+from .scan.secrets import group_findings, scan_secrets
 from .tools import external
 
 console = Console()
@@ -121,7 +122,8 @@ def repo(
     --grep patterns. Each finding links to its source on GitHub.
 
     Then a menu lets you run Consensus on the emails and usernames found, or run
-    the user analysis on one of the contributors. Ctrl+C quits. The clone is
+    the user analysis on one of the contributors, or export the session as linked
+    Markdown notes. Ctrl+C quits. The clone is
     deleted unless --keep-cache.
     """
     try:
@@ -192,6 +194,7 @@ def _repo_flow(cfg: Config, api: GitHubAPI, ref, *, full: bool = False, light: b
         if not keep_cache:
             shutil.rmtree(clone.path, ignore_errors=True)
 
+    SESSION.add("repo", ref.full, run)
     _print_people(run)
     _print_secrets(run)
     _repo_menu(cfg, api, run, ref.full, live=live, parent=parent)
@@ -212,7 +215,8 @@ def user(
     Then a menu lets you list all their followers, following or repos, analyze one
     of those accounts or one of their organizations, run the full repo analysis on
     one of their repos, scan their repos for secrets, or run Consensus on their
-    emails and username. Ctrl+C quits. On an organization, this runs `gitint org`.
+    emails and username, or export the session as linked Markdown notes. Ctrl+C
+    quits. On an organization, this runs `gitint org`.
     """
     try:
         login = parse_user(login)
@@ -243,6 +247,7 @@ def _user_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
         console.print(f"[red]{exc}[/]")
         return False
     login = run.meta["users"][-1]
+    SESSION.add("user", login, run)
     _print_user(run, login)
     _user_menu(cfg, api, run, login, live=live, parent=parent,
                max_repos=max_repos)
@@ -261,7 +266,8 @@ def org(
 
     Then a menu lets you list all members or repos, run the user analysis on one
     of the members, the full repo analysis on one of the repos, scan their repos
-    for secrets, or run Consensus on its email and handle. Ctrl+C quits.
+    for secrets, run Consensus on its email and handle, or export the session as
+    linked Markdown notes. Ctrl+C quits.
     """
     try:
         login = parse_user(login)
@@ -286,6 +292,7 @@ def _org_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
     except LookupError as exc:
         console.print(f"[red]{exc}[/]")
         return False
+    SESSION.add("org", login, run)
     _print_org(run, login)
     _org_menu(cfg, api, run, login, live=live, parent=parent, max_repos=max_repos)
     return True
@@ -446,6 +453,7 @@ def _run_menu(name: str, parent: str | None, build, redraw=None) -> None:
             return
         choices = [questionary.Choice(label, i) for i, (label, _) in enumerate(items)]
         choices.append(questionary.Choice(f"Go back to {parent}" if parent else "Quit", "quit"))
+        choices.append(questionary.Choice("Export session (Obsidian folder)", "export"))
         console.print()
         try:
             picked = questionary.select(
@@ -455,6 +463,9 @@ def _run_menu(name: str, parent: str | None, build, redraw=None) -> None:
             return
         if picked in (None, "quit"):
             return
+        if picked == "export":
+            _run_action(_export_session)
+            continue
         if _run_action(items[picked][1]) and redraw:
             console.print()
             console.rule(f"[bold]{name}[/]")
@@ -470,11 +481,39 @@ def _run_action(action) -> bool:
 
 
 def _with_consensus(items: list, cfg: Config, run: Run, live: bool) -> list:
-    """Consensus always comes last in a menu, just before Go back / Quit."""
+    """Consensus last among the actions; Export session sits under Go back / Quit."""
     if _pivot_candidates(run):
         items.append(("Consensus lookup",
                       lambda: _offer_pivots(cfg, run, live=live)))
     return items
+
+
+def _export_session() -> bool:
+    import questionary
+
+    first = SESSION.pages[0][1] if SESSION.pages else "session"
+    default = (f"gitint-{re.sub(r'[^A-Za-z0-9._-]+', '-', first).strip('-')}-"
+               f"{SESSION.started:%Y-%m-%d-%H%M}")
+
+    def free(value: str) -> bool | str:
+        path = Path(value.strip() or default).expanduser()
+        if path.exists() and (not path.is_dir() or any(path.iterdir())):
+            return "That folder exists and is not empty"
+        return True
+
+    answer = questionary.path("Export to folder:", default=default, only_directories=True,
+                              validate=free).unsafe_ask()
+    dest = Path((answer or default).strip()).expanduser().resolve()
+    with console.status("[cyan]Exporting…[/]"):
+        counts = export_session(SESSION, dest)
+    names = {"users": "user", "orgs": "org", "repos": "repo", "emails": "email", "people": "person"}
+    summary = ", ".join(f"{n} {kind if n != 1 else names.get(kind, kind)}"
+                        for kind, n in sorted(counts.items())) or "no notes"
+    console.print(f"[green]Exported[/] {len(SESSION.pages)} page"
+                  f"{'s' if len(SESSION.pages) != 1 else ''} to {dest}")
+    console.print(f"[dim]{summary}, plus GitInt export.md and graph.json. "
+                  "Open the folder as an Obsidian vault.[/]")
+    return False
 
 
 def _account_flow(cfg: Config, api: GitHubAPI, login: str, *, live: bool,
@@ -1039,14 +1078,6 @@ def _join_links(items: list[tuple[str, str | None]]) -> Text:
     return out
 
 
-def _utc(offset: str) -> str:
-    """+05:30 -> UTC+5:30, -03:00 -> UTC-3, +00:00 -> UTC."""
-    sign, hours, minutes = offset[0], int(offset[1:3]), offset[4:6]
-    if hours == 0 and minutes == "00":
-        return "UTC"
-    return f"UTC{sign}{hours}" + (f":{minutes}" if minutes != "00" else "")
-
-
 def _people_order(person) -> tuple:
     roles = person.attrs.get("roles") or []
     return ("owner" not in roles, "first commit" not in roles,
@@ -1075,44 +1106,17 @@ def _print_people(run: Run) -> None:
             name,
             ", ".join(emails_by_person.get(p.id, [])) or "—",
             str(p.attrs.get("commit_count") or ""),
-            ", ".join(f"{_utc(tz)}({n})" for tz, n in
+            ", ".join(f"{utc(tz)}({n})" for tz, n in
                       (p.attrs.get("timezones") or {}).items()) or "—",
         )
     console.print(table)
-
-
-def _group_secrets(secrets: list) -> list[list]:
-    """Union of findings sharing the same key (fingerprint) or the exact same place."""
-    parent = list(range(len(secrets)))
-
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    seen: dict[tuple, int] = {}
-    for i, s in enumerate(secrets):
-        a = s.attrs
-        keys = [("fp", a.get("fingerprint") or s.value)]
-        if a.get("commit") and a.get("file"):
-            keys.append(("at", a["commit"], a["file"], a.get("line")))
-        for key in keys:
-            if key in seen:
-                parent[find(i)] = find(seen[key])
-            else:
-                seen[key] = i
-    groups: dict[int, list] = {}
-    for i, s in enumerate(secrets):
-        groups.setdefault(find(i), []).append(s)
-    return list(groups.values())
 
 
 def _print_secrets(run: Run) -> None:
     secrets = [e for e in run.entities.values() if e.type is EntityType.SECRET]
     if not secrets:
         return
-    groups = _group_secrets(secrets)
+    groups = group_findings(secrets)
     groups.sort(key=lambda g: (-len({s.attrs.get("engine") or s.attrs.get("kind") for s in g}),
                                -len(g)))
     table = Table(title=f"Secrets / matches ({len(groups)} distinct, {len(secrets)} findings)")

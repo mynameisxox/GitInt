@@ -19,11 +19,8 @@ Three levels (high / medium / low) per finding, with the reasons shown. Simple r
 
 ## Saving results
 
-Removed for now: results only live in the terminal. To revisit later:
-
-- an opt-in way to keep a run (graph of entities + edges, Consensus results);
-- a human-readable report (Markdown, possibly HTML);
-- reopening a saved run, and a web UI that can load it.
+Nothing is saved automatically; the only output is the explicit "Export session"
+(Markdown notes + graph.json). To revisit later: reopening an export in GitInt.
 
 ## More sources / pivots
 
@@ -37,10 +34,13 @@ Removed for now: results only live in the terminal. To revisit later:
   `noreply@anthropic.com`, `agent@warp.dev`, CI, `*.localdomain`) the way bots
   are already flagged.
 
-## Web UI
+## Web UI (dropped)
 
-See `docs/WEB.md` for the full spec (Third Eye look, clickable contributor
-bubbles, side panel, reverse-image-search on avatars, local server security).
+A local web UI (React, graph view, side panels) was planned, then dropped: the
+CLI menus already cover the exploration, and the session export gives the graph
+to Obsidian. If it ever comes back: never open the browser by itself (print the URL), bind to 127.0.0.1, a
+per-launch token on every request, check the Host header, fixed argv for tools.
+Reverse image search on avatars can be plain links in the CLI instead.
 
 ## SSH keys
 

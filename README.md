@@ -22,7 +22,7 @@ Everything starts from a repo or a user, and anything GitInt finds can become th
 - `gitint user <login>` — profile, emails (public, GPG keys, and the commits of their own repos), SSH keys, organizations, followers and following, and repos.
 - `gitint org <org>` — an organization's profile, public members and repos. `gitint user` on an organization runs this too.
 
-Results are shown in the terminal only; nothing is kept once GitInt exits.
+Results are shown in the terminal; nothing is kept once GitInt exits unless you pick *Export session (Obsidian folder)* in a menu.
 
 ## Usage
 
@@ -35,8 +35,6 @@ gitint org https://github.com/some-org
 Every command has its own help: `gitint -h repo`, `gitint -h user`, `gitint -h org`, `gitint -h clean`.
 
 Any github.com link works (a file, an issue, a profile tab…), as do `owner/repo`, `login` and `@login`.
-
-A local web UI is planned: at the end of a run GitInt will print its URL, without opening your browser — you read the terminal results first and decide whether to explore further. `--no-ui` will skip it.
 
 ### Pivoting
 
@@ -54,7 +52,15 @@ After `user` or `org`:
 - list all their repos (the profile shows the latest 25), run the full repo analysis on one of them, or scan their own repos for secrets (cloned one by one, latest pushed first; you choose how many);
 - run Consensus on their emails and username.
 
-Consensus always comes last. When there is only one thing to do and no page to go back to, it opens directly. `Ctrl+C` goes back one level, then quits.
+At the very bottom of every menu, **Export session (Obsidian folder)** writes everything explored so far (all the pages you visited, merged) to a folder you choose:
+
+- one Markdown note per user, organization, repo, contributor and email, linked with `[[wikilinks]]` and with YAML properties — open the folder as an Obsidian vault (its graph view shows the links);
+- `GitInt export.md`, an index of the pages in the order you visited them;
+- `graph.json`, the raw graph: every entity, every link, and where each fact came from.
+
+Nothing else is ever written to disk. GitHub accounts you did not explore stay as links to notes that don't exist yet.
+
+Consensus comes last among the actions, then *Go back* / *Quit*, then *Export session (Obsidian folder)*. When there is only one thing to do and no page to go back to, it opens directly. `Ctrl+C` goes back one level, then quits.
 
 ### `repo` options
 

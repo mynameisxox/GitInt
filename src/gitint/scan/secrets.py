@@ -110,3 +110,30 @@ def _gitleaks(run: Run, repo_path: Path, repo_entity, repo: str, binary: str) ->
                   detail=str(f.get("File", ""))))
         count += 1
     return count
+
+
+def group_findings(secrets: list) -> list[list]:
+    """Union of findings sharing the same key (fingerprint) or the exact same place."""
+    parent = list(range(len(secrets)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    seen: dict[tuple, int] = {}
+    for i, s in enumerate(secrets):
+        a = s.attrs
+        keys = [("fp", a.get("fingerprint") or s.value)]
+        if a.get("commit") and a.get("file"):
+            keys.append(("at", a["commit"], a["file"], a.get("line")))
+        for key in keys:
+            if key in seen:
+                parent[find(i)] = find(seen[key])
+            else:
+                seen[key] = i
+    groups: dict[int, list] = {}
+    for i, s in enumerate(secrets):
+        groups.setdefault(find(i), []).append(s)
+    return list(groups.values())

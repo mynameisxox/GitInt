@@ -14,9 +14,6 @@ dependencies = [
     "questionary>=2.0",
 ]
 
-[project.optional-dependencies]
-web = ["fastapi>=0.110", "uvicorn>=0.29"]
-
 [project.scripts]
 gitint = "gitint.cli:app"
 
