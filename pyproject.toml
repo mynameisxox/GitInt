@@ -1,0 +1,28 @@
+[project]
+name = "gitint"
+version = "0.1.0"
+description = "GitHub OSINT tool: map a repo's contributors, find leaked secrets, and pivot with external OSINT tools."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Xox" }]
+keywords = ["osint", "github", "security", "recon"]
+dependencies = [
+    "typer>=0.12",
+    "rich>=13.0",
+    "httpx>=0.27",
+    "questionary>=2.0",
+]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.110", "uvicorn>=0.29"]
+
+[project.scripts]
+gitint = "gitint.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gitint"]

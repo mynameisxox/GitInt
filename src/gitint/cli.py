@@ -1,0 +1,919 @@
+from __future__ import annotations
+
+import re
+import shutil
+import tempfile
+from pathlib import Path
+
+import typer
+from typer.core import TyperCommand, TyperGroup
+from rich.console import Console
+from rich.style import Style
+from rich.table import Table
+from rich.text import Text
+
+from .collect.repo import analyze_repo
+from .collect.user import analyze_user
+from .config import Config
+from .github import GitHubAPI, clone_repo, count_pr_refs, parse_repo_url, parse_user
+from .models import EntityType, Run, entity_id
+from .pivot.consensus import record_pivot, run_consensus_cmd
+from .scan.secrets import scan_secrets
+from .tools import external
+
+console = Console()
+DESCRIPTION = "GitHub OSINT: contributors, secrets, pivots."
+
+
+EPILOG = (
+    "Run [bold]gitint -h COMMAND[/] for a command's arguments and options.\n\n"
+    "Examples:\n\n"
+    "  gitint repo https://github.com/owner/repo\n\n"
+    "  gitint repo owner/repo --no-secrets --grep 'AKIA[0-9A-Z]{16}'\n\n"
+    "  gitint user https://github.com/login"
+)
+
+
+class _Group(TyperGroup):
+    def parse_args(self, ctx, args):
+        if len(args) > 1 and args[0] in ("-h", "--help") and args[1] in self.commands:
+            args = [args[1], args[0], *args[2:]]
+        return super().parse_args(ctx, args)
+
+    def format_help(self, ctx, formatter):
+        console.print(f"\n [bold]{DESCRIPTION}[/]")
+        super().format_help(ctx, formatter)
+
+
+class _Command(TyperCommand):
+    def get_help_option(self, ctx):
+        option = super().get_help_option(ctx)
+        if option is not None:
+            option.hidden = True
+        return option
+
+
+app = typer.Typer(cls=_Group, add_completion=False, no_args_is_help=True,
+                  rich_markup_mode="rich", epilog=EPILOG,
+                  context_settings={"help_option_names": ["-h", "--help"]})
+
+
+def _ensure(name: str, cfg: Config) -> str | None:
+    tool = external.TOOLS[name]
+    path = tool.path()
+    if path:
+        return path
+    if not typer.confirm(f"{name} is not installed. Install it "
+                         f"({tool.describe_install()})?", default=True):
+        console.print(f"[yellow]Skipping {name}.[/]")
+        return None
+    with console.status(f"Installing {name}…"):
+        try:
+            path = external.install(tool, cfg.github_token)
+        except external.InstallError as exc:
+            console.print(f"[red]Could not install {name}:[/] {exc}")
+            if exc.tail:
+                console.print(exc.tail, style="dim", markup=False, highlight=False)
+            console.print(f"Full log: {exc.log}")
+            return None
+    console.print(f"[green]✓[/] {name} installed")
+    return path
+
+
+def _api(cfg: Config) -> GitHubAPI:
+    if not cfg.github_token:
+        console.print("[yellow]No GitHub token found — limited to 60 requests/hour. "
+                      "Set GITHUB_TOKEN or run `gh auth login`.[/]")
+    return GitHubAPI(cfg.github_token)
+
+
+DEFAULT_JOBS = 3
+PR_PROMPT_LIMIT = 1000
+
+
+def _confirm(message: str, default: bool) -> bool:
+    """typer.confirm, or the default when there is no terminal to ask in."""
+    import sys
+    if not sys.stdin.isatty():
+        return default
+    return typer.confirm(message, default=default)
+
+
+
+
+@app.command(cls=_Command, short_help="Analyze a repository: contributors, emails, keys and leaked secrets.")
+def repo(
+    url: str = typer.Argument(..., help="Repository URL (any github.com link) or owner/name."),
+    full: bool = typer.Option(False, "--full", help="Full clone without asking (default unless the repo is over 500 MB)."),
+    light: bool = typer.Option(False, "--light", help="Metadata only: no file contents, no secret scan."),
+    no_secrets: bool = typer.Option(False, "--no-secrets", help="Skip secret scanning."),
+    verify: bool = typer.Option(False, "--verify",
+                                help="Check whether found keys are live (authorized use only)."),
+    grep: list[str] = typer.Option(None, "--grep", help="Extra regex to search for (repeatable)."),
+    live: bool = typer.Option(False, "--live", help="Show Consensus output live, one target at a time."),
+    keep_cache: bool = typer.Option(False, "--keep-cache", help="Keep the cloned repo after the run."),
+):
+    """Clones the repo (all branches, tags and pull requests) and lists everyone who
+    committed: names, emails, GitHub logins, commit timezones and co-authors. Then
+    scans the whole history for secrets with trufflehog and gitleaks, plus your own
+    --grep patterns. Each finding links to its source on GitHub.
+
+    Then a menu lets you run Consensus on the emails and usernames found, or run
+    the user analysis on one of the contributors. Ctrl+C quits. The clone is
+    deleted unless --keep-cache.
+    """
+    try:
+        ref = parse_repo_url(url)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="URL")
+    for pattern in grep or []:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise typer.BadParameter(f"{pattern!r}: {exc}", param_hint="--grep")
+    cfg = Config.load()
+    api = _api(cfg)
+    try:
+        if not _repo_flow(cfg, api, ref, full=full, light=light, no_secrets=no_secrets,
+                          verify=verify, grep=grep or None, live=live,
+                          keep_cache=keep_cache):
+            raise typer.Exit(1)
+    finally:
+        api.close()
+
+
+def _repo_flow(cfg: Config, api: GitHubAPI, ref, *, full: bool = False, light: bool = False,
+               no_secrets: bool = False, verify: bool = False, grep: list[str] | None = None,
+               live: bool = False, keep_cache: bool = False,
+               parent: str | None = None) -> bool:
+    run = Run(target=ref.full, kind="repo")
+
+    meta = api.repo(ref)
+    if meta.get("message") == "Not Found":
+        console.print(f"[red]Repository not found:[/] {ref.full}")
+        return False
+    size_mb = (meta.get("size") or 0) / 1024
+
+    use_light = light
+    if not light and not full and size_mb > cfg.large_repo_mb:
+        use_light = not _confirm(
+            f"{ref.full} is ~{size_mb:.0f} MB. Full clone (scan whole history)?", default=False)
+
+    with console.status(f"[cyan]Counting pull requests of {ref.full}…[/]"):
+        prs = count_pr_refs(ref)
+    include_prs = prs <= PR_PROMPT_LIMIT or _confirm(
+        f"{ref.full} has {prs:,} pull requests. Include their commits too (slow)?", default=False)
+
+    mode = "light" if use_light else "full"
+    with console.status(f"[cyan]Cloning {ref.full} ({mode})…[/]") as status:
+        clone = clone_repo(ref, cfg.cache_dir, light=use_light, include_pr_refs=include_prs,
+                           on_step=lambda m: status.update(
+                               f"[cyan]Cloning {ref.full} ({mode}) — {m}…[/]"))
+    console.print(f"[cyan]Cloned[/] {ref.full} ({mode}"
+                  + (f", {prs:,} pull requests" if include_prs and prs else
+                     ", without pull requests" if prs else "") + ")")
+    try:
+        analyze_repo(run, ref, clone, api, grep_patterns=grep)
+        if not use_light and not no_secrets:
+            if verify:
+                console.print("[red]--verify will test found keys against their providers. "
+                              "Only do this within an authorized engagement.[/]")
+            th = _ensure("trufflehog", cfg)
+            gl = _ensure("gitleaks", cfg)
+            if th or gl:
+                with console.status("[cyan]Scanning for secrets…[/]") as status:
+                    found = scan_secrets(
+                        run, clone.path, ref.full, th, gl, verify=verify,
+                        on_step=lambda m: status.update(f"[cyan]Scanning — {m}[/]"))
+                console.print(f"[cyan]Secret scan done[/] — {found} finding(s)")
+    finally:
+        if not keep_cache:
+            shutil.rmtree(clone.path, ignore_errors=True)
+
+    _print_people(run)
+    _print_secrets(run)
+    _repo_menu(cfg, api, run, ref.full, live=live, parent=parent)
+    return True
+
+
+@app.command(cls=_Command, short_help="Analyze a user: profile, GPG/SSH keys, orgs and repos.")
+def user(
+    login: str = typer.Argument(..., help="GitHub username or profile URL."),
+    max_repos: int = typer.Option(100, "--max-repos", help="Cap on repos listed."),
+    live: bool = typer.Option(False, "--live", help="Show Consensus output live, one target at a time."),
+):
+    """Collects the public profile (name, company, location, bio, public email),
+    the emails found in their GPG keys and in the commits of their own repos, their
+    SSH keys, organizations, followers and following (first 50 each) and repos
+    (latest 25 shown).
+
+    Then a menu lets you run Consensus on their emails and username, list all
+    their followers or following (when there are more than 100), analyze one of
+    those accounts the same way, or run the full repo analysis on one of their
+    repos. Ctrl+C quits.
+    """
+    try:
+        login = parse_user(login)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="LOGIN")
+    cfg = Config.load()
+    api = _api(cfg)
+    try:
+        if not _user_flow(cfg, api, login, max_repos=max_repos, live=live):
+            raise typer.Exit(1)
+    finally:
+        api.close()
+
+
+def _user_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
+               live: bool = False, parent: str | None = None) -> bool:
+    run = Run(target=login, kind="user")
+    try:
+        with console.status(f"[cyan]Collecting {login}…[/]") as status:
+            analyze_user(run, login, api, max_repos=max_repos,
+                         on_step=lambda m: status.update(f"[cyan]Collecting {login} — {m}[/]"))
+    except LookupError as exc:
+        console.print(f"[red]{exc}[/]")
+        return False
+    login = run.meta["users"][-1]
+    _print_user(run, login)
+    _user_menu(cfg, api, run, login, live=live, parent=parent,
+               max_repos=max_repos)
+    return True
+
+
+@app.command(cls=_Command, short_help="Delete all cloned repositories from the cache.")
+def clean(
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+):
+    """Deletes the cloned repos in ~/.cache/gitint/repos: those kept with
+    --keep-cache, or left behind by an interrupted run.
+    """
+    repos = Config.load().cache_dir / "repos"
+    if not repos.exists():
+        console.print("Nothing to clean.")
+        return
+    size_mb = sum(f.stat().st_size for f in repos.rglob("*") if f.is_file()) / 1e6
+    if not yes and not typer.confirm(
+            f"Delete all cloned repos in {repos} (~{size_mb:.0f} MB)?", default=True):
+        return
+    shutil.rmtree(repos, ignore_errors=True)
+    console.print(f"[green]Removed[/] {repos} (~{size_mb:.0f} MB freed)")
+
+
+def _ask_jobs(count: int) -> int | None:
+    import questionary
+
+    limit = min(count, 20)
+    answer = questionary.text(
+        f"How many searches at once? (1-{limit}, Enter = {min(DEFAULT_JOBS, limit)})",
+        default="",
+        validate=lambda v: v == "" or (v.isdigit() and 1 <= int(v) <= limit)
+        or f"Enter a number between 1 and {limit}").unsafe_ask()
+    return int(answer) if answer else min(DEFAULT_JOBS, limit)
+
+
+def _run_pivots(cfg: Config, run: Run, targets: list[str], live: bool, jobs: int = 1) -> None:
+    binary = _ensure("consensus", cfg)
+    if not binary:
+        return
+    targets = list(dict.fromkeys(targets))
+    out_dir = Path(tempfile.mkdtemp(prefix="gitint-"))
+
+    def done(result, i: int) -> None:
+        record_pivot(run, result)
+        console.print(f"  ({i}/{len(targets)}) ", end="")
+        _report_pivot(result)
+
+    try:
+        if live or len(targets) == 1 or jobs <= 1:
+            for i, t in enumerate(targets, 1):
+                console.print(f"[cyan]Consensus[/] {t}…")
+                done(run_consensus_cmd(t, binary, out_dir, live=live), i)
+        else:
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            console.print(f"[cyan]Consensus[/] on {len(targets)} targets…")
+            with ThreadPoolExecutor(max_workers=jobs) as pool:
+                futures = [pool.submit(run_consensus_cmd, t, binary, out_dir)
+                           for t in targets]
+                for i, future in enumerate(as_completed(futures), 1):
+                    done(future.result(), i)
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
+    _print_accounts(run, targets)
+
+
+def _report_pivot(result) -> None:
+    if not result.ok:
+        console.print(f"[red]✗[/] {result.target} — Consensus failed")
+        if result.error_tail:
+            console.print(result.error_tail, style="dim", markup=False, highlight=False)
+        return
+    n = len(result.accounts)
+    console.print(f"[green]✓[/] {result.target} — {n} account{'s' if n != 1 else ''} found")
+
+
+def _print_accounts(run: Run, targets: list[str]) -> None:
+    wanted = {t.lower() for t in targets}
+    rows = []
+    for edge in run.edges:
+        if edge.rel != "account":
+            continue
+        src, acc = run.entities.get(edge.src), run.entities.get(edge.dst)
+        if src and acc and src.value.lower() in wanted:
+            rows.append((src.value, acc.attrs))
+    if not rows:
+        return
+    rows.sort(key=lambda r: (r[0], -(r[1].get("confidence") or 0)))
+    table = Table(title="Accounts found by Consensus")
+    table.add_column("target")
+    table.add_column("site")
+    table.add_column("confidence", justify="right")
+    table.add_column("profile", no_wrap=True, overflow="ellipsis", max_width=60)
+    for target, acc in rows:
+        conf = acc.get("confidence")
+        table.add_row(target, str(acc.get("site") or ""),
+                      f"{conf:.0%}" if isinstance(conf, (int, float)) else "—",
+                      Text(acc["url"], style=Style(link=acc["url"], color="cyan")))
+    console.print(table)
+
+
+def _pivot_candidates(run: Run) -> list:
+    ids = {e.dst for e in run.edges if e.rel in ("email", "username")}
+    return [run.entities[i] for i in ids if i in run.entities and (
+        run.entities[i].type is EntityType.USERNAME or
+        (run.entities[i].type is EntityType.EMAIL and run.entities[i].attrs.get("pivotable")))]
+
+
+def _pivotable_targets(run: Run) -> list[str]:
+    return [e.value for e in _pivot_candidates(run)]
+
+
+def _offer_pivots(cfg: Config, run: Run, live: bool) -> None:
+    import sys
+    if not (sys.stdin.isatty() and sys.stdout.isatty()) or not _pivotable_targets(run):
+        return
+    console.print()
+    targets = _select_targets(run)
+    if not targets:
+        return
+    try:
+        jobs = 1 if live or len(targets) == 1 else _ask_jobs(len(targets))
+        _run_pivots(cfg, run, targets, live=live, jobs=jobs)
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Stopped.[/]")
+
+
+def _run_menu(name: str, parent: str | None, build) -> None:
+    """Loop over `build()` -> [(label, action)]. A lone action at the top level runs
+    directly; otherwise a menu shows the actions plus Go back / Quit."""
+    import sys
+    import questionary
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    while True:
+        items = build()
+        if not items:
+            return
+        if parent is None and len(items) == 1:
+            _run_action(items[0][1])
+            return
+        choices = [questionary.Choice(label, i) for i, (label, _) in enumerate(items)]
+        choices.append(questionary.Choice(f"Go back to {parent}" if parent else "Quit", "quit"))
+        console.print()
+        try:
+            picked = questionary.select(
+                f"{name} — what next? (Ctrl+C to {'go back' if parent else 'quit'})",
+                choices=choices).unsafe_ask()
+        except KeyboardInterrupt:
+            return
+        if picked in (None, "quit"):
+            return
+        _run_action(items[picked][1])
+
+
+def _run_action(action) -> None:
+    try:
+        action()
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Stopped.[/]")
+
+
+def _with_consensus(items: list, cfg: Config, run: Run, live: bool) -> list:
+    """Consensus always comes last in a menu, just before Go back / Quit."""
+    if _pivot_candidates(run):
+        items.append(("Run Consensus on an email or username",
+                      lambda: _offer_pivots(cfg, run, live=live)))
+    return items
+
+
+def _repo_menu(cfg: Config, api: GitHubAPI, run: Run, name: str, live: bool,
+               parent: str | None = None) -> None:
+    def analyze_contributor() -> None:
+        picked = _pick_contributor(run)
+        if picked:
+            _user_flow(cfg, api, picked, live=live, parent=name)
+
+    def build():
+        items = []
+        if _contributors_with_login(run):
+            items.append(("Analyze one of the contributors", analyze_contributor))
+        return _with_consensus(items, cfg, run, live)
+
+    _run_menu(name, parent, build)
+
+
+def _contributors_with_login(run: Run) -> list:
+    people = [e for e in run.entities.values()
+              if e.type is EntityType.PERSON and e.attrs.get("login")]
+    return sorted(people, key=_people_order)
+
+
+def _pick_contributor(run: Run) -> str | None:
+    import questionary
+
+    people = _contributors_with_login(run)
+    width = len(str(len(people)))
+    choices = [questionary.Choice("Back", "__back"), questionary.Separator()]
+    for i, p in enumerate(people, 1):
+        commits = p.attrs.get("commit_count") or 0
+        roles = "".join(f" ({r})" for r in p.attrs.get("roles") or [])
+        choices.append(questionary.Choice(
+            f"{i:>{width}}  {p.attrs['login']}{roles}  ({commits} commit{'s' if commits != 1 else ''})",
+            p.attrs["login"]))
+    try:
+        answer = questionary.select("Which contributor? (type to filter, Ctrl+C to go back)",
+                                    choices=choices, use_search_filter=True,
+                                    use_jk_keys=False).unsafe_ask()
+    except KeyboardInterrupt:
+        return None
+    return None if answer in (None, "__back") else answer
+
+
+def _user_menu(cfg: Config, api: GitHubAPI, run: Run, login: str, live: bool,
+               parent: str | None = None, max_repos: int = 100) -> None:
+    import questionary
+
+    person = run.entities[entity_id(EntityType.PERSON, login)]
+
+    def analyze(picked: str | None) -> None:
+        if picked:
+            _user_flow(cfg, api, picked, max_repos=max_repos, live=live, parent=login)
+
+    def pick_follow() -> None:
+        kinds = [k for k in ("followers", "following") if person.attrs.get(k)]
+        kind = kinds[0] if len(kinds) == 1 else questionary.select(
+            "Which list?", choices=[questionary.Choice(
+                f"{k.capitalize()} ({person.attrs[k]:,})", k) for k in kinds]).unsafe_ask()
+        analyze(_pick_follow(api, login, kind, person.attrs.get(kind) or 0))
+
+    def build():
+        items = []
+        for rel, kind in (("followed_by", "followers"), ("follows", "following")):
+            total = person.attrs.get(kind) or 0
+            if total > len(_linked(run, person.id, rel)):
+                items.append((f"List all {total:,} {kind} (100 per page)",
+                              lambda kind=kind: analyze(
+                                  _browse_follows(api, person, kind))))
+        if person.attrs.get("followers") or person.attrs.get("following"):
+            items.append(("Analyze one of their followers or following", pick_follow))
+        repos = _linked(run, person.id, "owns")
+        if len(repos) > REPOS_SHOWN:
+            items.append((f"List all {len(repos)} repos", lambda: (
+                _section(f"Repositories of {login} ({len(repos)})"), _print_repos(repos))))
+        if repos:
+            items.append(("Analyze one of their repos (full clone, contributors, secrets)",
+                          lambda: _pick_and_analyze_repo(cfg, api, run, person, live=live)))
+        return _with_consensus(items, cfg, run, live)
+
+    _run_menu(login, parent, build)
+
+
+def _fetch_follows(api: GitHubAPI, cache: dict, login: str, kind: str, page: int) -> list[dict]:
+    if page not in cache:
+        with console.status(f"[cyan]Fetching {kind}, page {page}…[/]"):
+            cache[page] = api.user_follows_page(login, kind, page)
+    return cache[page]
+
+
+def _page_nav(page: int, pages: int, count: int) -> list:
+    import questionary
+
+    nav = []
+    if page < pages and count == 100:
+        nav.append(questionary.Choice(f"Next page ({page + 1}/{pages})", "__next"))
+    if page > 1:
+        nav.append(questionary.Choice(f"Previous page ({page - 1}/{pages})", "__prev"))
+    if pages > 2:
+        nav.append(questionary.Choice("Go to page…", "__goto"))
+    return nav
+
+
+def _ask_page(pages: int) -> int:
+    import questionary
+
+    answer = questionary.text(
+        f"Page (1-{pages}):",
+        validate=lambda v: (v.isdigit() and 1 <= int(v) <= pages)
+        or f"Enter a number between 1 and {pages}").unsafe_ask()
+    return int(answer)
+
+
+def _pick_follow(api: GitHubAPI, login: str, kind: str, total: int, page: int = 1,
+                 cache: dict | None = None) -> str | None:
+    """Pick one account from a follower/following list, 100 per page, in list order."""
+    import math
+    import questionary
+
+    pages = max(1, math.ceil(total / 100))
+    cache = {} if cache is None else cache
+    while True:
+        accounts = _fetch_follows(api, cache, login, kind, page)
+        first = (page - 1) * 100 + 1
+        choices = _page_nav(page, pages, len(accounts))
+        choices.append(questionary.Choice("Back", "__back"))
+        choices.append(questionary.Separator())
+        width = len(str(first + len(accounts) - 1))
+        choices += [questionary.Choice(f"{i:>{width}}  {acc['login']}", acc["login"])
+                    for i, acc in enumerate(accounts, first)]
+        try:
+            answer = questionary.select(
+                f"{kind.capitalize()} of {login}, page {page}/{pages}: who to analyze?",
+                choices=choices, use_search_filter=True, use_jk_keys=False).unsafe_ask()
+            if answer == "__goto":
+                page = _ask_page(pages)
+                continue
+        except KeyboardInterrupt:
+            return None
+        if answer == "__next":
+            page += 1
+        elif answer == "__prev":
+            page -= 1
+        elif answer in (None, "__back"):
+            return None
+        else:
+            return answer
+
+
+def _browse_follows(api: GitHubAPI, person, kind: str) -> str | None:
+    import math
+    import questionary
+
+    login = person.attrs.get("login") or person.value
+    total = person.attrs.get(kind) or 0
+    pages = max(1, math.ceil(total / 100))
+    cache: dict[int, list[dict]] = {}
+    page = 1
+    while True:
+        accounts = _fetch_follows(api, cache, login, kind, page)
+        first = (page - 1) * 100 + 1
+        table = Table(title=f"{kind.capitalize()} of {login} — page {page} of {pages} "
+                            f"({first:,}–{first + len(accounts) - 1:,} of {total:,})",
+                      box=None, header_style="dim")
+        table.add_column("#", justify="right", style="dim")
+        table.add_column("login", no_wrap=True)
+        table.add_column("account id", justify="right", style="dim")
+        table.add_column("type", style="dim")
+        for i, acc in enumerate(accounts, first):
+            table.add_row(str(i), _link(acc["login"], f"https://github.com/{acc['login']}"),
+                          str(acc.get("id") or ""),
+                          "" if acc.get("type") == "User" else str(acc.get("type") or ""))
+        console.print(table)
+
+        choices = _page_nav(page, pages, len(accounts))
+        if accounts:
+            choices.append(questionary.Choice("Analyze one on this page…", "__pick"))
+        choices.append(questionary.Choice("Back to menu", "__back"))
+        try:
+            action = questionary.select("Page:", choices=choices).unsafe_ask()
+            if action == "__goto":
+                page = _ask_page(pages)
+                continue
+            if action == "__pick":
+                picked = _pick_follow(api, login, kind, total, page=page, cache=cache)
+                if picked:
+                    return picked
+                continue
+        except KeyboardInterrupt:
+            return None
+        if action == "__next":
+            page += 1
+        elif action == "__prev":
+            page -= 1
+        else:
+            return None
+
+
+def _pick_and_analyze_repo(cfg: Config, api: GitHubAPI, run: Run, person, live: bool) -> None:
+    import questionary
+
+    repos = sorted(_linked(run, person.id, "owns"),
+                   key=lambda r: (bool(r.attrs.get("fork")), -(r.attrs.get("stars") or 0)))
+    choices = [questionary.Choice("Back", "__back"), questionary.Separator()]
+    for r in repos:
+        bits = [b for b in (r.attrs.get("language"), f"★ {r.attrs.get('stars') or 0:,}",
+                            "fork" if r.attrs.get("fork") else None) if b]
+        desc = (r.attrs.get("description") or "")[:50]
+        choices.append(questionary.Choice(
+            f"{r.value}  ({', '.join(bits)}){'  — ' + desc if desc else ''}", r.value))
+    picked = questionary.select("Which repo? (Ctrl+C to go back)", choices=choices).unsafe_ask()
+    if picked and picked != "__back":
+        _repo_flow(cfg, api, parse_repo_url(picked), live=live,
+                   parent=person.attrs.get("login") or person.value)
+
+
+def _person_label_for(run: Run, target_id: str) -> str:
+    for edge in run.edges:
+        if edge.dst == target_id and edge.rel in ("email", "username"):
+            person = run.entities.get(edge.src)
+            if person:
+                return person.attrs.get("login") or \
+                    (person.attrs.get("names") or [person.value])[0]
+    return ""
+
+
+def _select_targets(run: Run) -> list[str]:
+    import sys
+    import questionary
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        console.print("[yellow]Interactive selection needs a terminal.[/]")
+        return []
+
+    choices = []
+    for e in _pivot_candidates(run):
+        kind = "email" if e.type is EntityType.EMAIL else "username"
+        who = _person_label_for(run, e.id)
+        suffix = f"  — {who}" if who and who != e.value else ""
+        choices.append(questionary.Choice(
+            title=f"{e.value}  [{kind}]{suffix}", value=e.value))
+    if len(choices) == 1:
+        choices[0].checked = True
+    if not choices:
+        console.print("[yellow]No pivotable targets found.[/]")
+        return []
+    choices.sort(key=lambda c: c.title)
+    try:
+        picked = questionary.checkbox(
+            "Run Consensus on (space to select, Enter to run, Ctrl+C to go back):",
+            choices=choices,
+            validate=lambda sel: bool(sel) or "Press space to select a target first",
+        ).unsafe_ask()
+    except KeyboardInterrupt:
+        return []
+    return picked or []
+
+
+def _linked(run: Run, src_id: str, rel: str) -> list:
+    return [run.entities[e.dst] for e in run.edges
+            if e.src == src_id and e.rel == rel and e.dst in run.entities]
+
+
+def _link(text: str, url: str | None) -> Text:
+    return Text(text, style=Style(link=url, color="cyan")) if url else Text(text)
+
+
+def _section(title: str) -> None:
+    console.print(f"\n[bold]{title}[/]")
+
+
+def _print_user(run: Run, login: str) -> None:
+    person = run.entities.get(entity_id(EntityType.PERSON, login))
+    if person is None:
+        return
+    a = person.attrs
+    header = Text(a.get("login") or login, style="bold")
+    if a.get("name"):
+        header.append(f"  {a['name']}")
+    if a.get("url"):
+        header.append("  ").append_text(_link(a["url"], a["url"]))
+    console.print()
+    console.print(header)
+
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="dim", no_wrap=True)
+    grid.add_column()
+    blog = a.get("blog")
+    for label, value in (
+        ("Bio", a.get("bio")),
+        ("Company", a.get("company")),
+        ("Location", a.get("location")),
+        ("Blog", _link(blog, blog if str(blog).startswith("http") else f"https://{blog}") if blog else None),
+        ("Twitter", _link(f"@{a['twitter']}", f"https://x.com/{a['twitter']}") if a.get("twitter") else None),
+        ("Joined", (a.get("created_at") or "")[:10]),
+        ("Network", f"{a.get('followers') or 0:,} followers · {a.get('following') or 0:,} following"),
+        ("Avatar", _link(a["avatar_url"], a["avatar_url"]) if a.get("avatar_url") else None),
+    ):
+        if value:
+            grid.add_row(label, value)
+    console.print(grid)
+
+    emails = _linked(run, person.id, "email")
+    _section(f"Emails ({len(emails)})")
+    if emails:
+        grid = Table.grid(padding=(0, 2))
+        for e in sorted(emails, key=lambda e: (e.attrs.get("noreply", False), e.value)):
+            kinds = [s.kind for s in e.sources]
+            origin = ", ".join(dict.fromkeys(
+                {"profile": "public profile", "gpg_key": "GPG key"}.get(k, k) for k in kinds
+                if k != "commit"))
+            commits = kinds.count("commit")
+            if commits:
+                origin = ", ".join(filter(None, [origin, f"{commits} commit{'s' if commits > 1 else ''}"]))
+            note = "noreply" if e.attrs.get("noreply") else ""
+            grid.add_row(e.value, f"[dim]{origin}[/]", f"[dim]{note}[/]")
+        console.print(grid)
+    else:
+        console.print("[dim]none found[/]")
+
+    gpg = _linked(run, person.id, "gpg_key")
+    ssh = _linked(run, person.id, "ssh_key")
+    _section("Keys")
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="dim")
+    grid.add_row("GPG", "1 public key" if gpg else "none")
+    grid.add_row("SSH", f"{len(ssh)} key{'s' if len(ssh) != 1 else ''}" if ssh else "none")
+    for k in ssh:
+        key = str(k.attrs.get("key") or k.value)
+        grid.add_row("", f"[dim]{key[:28]}…{key[-12:]}[/]" if len(key) > 44 else key)
+    console.print(grid)
+
+    orgs = _linked(run, person.id, "member_of")
+    _section(f"Organizations ({len(orgs)})")
+    console.print(_join_links([(o.value, o.attrs.get("url")) for o in orgs]) if orgs
+                  else Text("none public", style="dim"))
+
+    for rel, title, total in (("followed_by", "Followers", a.get("followers")),
+                              ("follows", "Following", a.get("following"))):
+        people = _linked(run, person.id, rel)
+        shown = f", first {len(people)}" if total and total > len(people) else ""
+        _section(f"{title} ({total or 0:,}{shown})")
+        console.print(_join_links([(p.value, p.attrs.get("profile")) for p in people]) if people
+                      else Text("none", style="dim"))
+
+    repos = _linked(run, person.id, "owns")
+    forks = sum(1 for r in repos if r.attrs.get("fork"))
+    shown = f", latest {REPOS_SHOWN}" if len(repos) > REPOS_SHOWN else ""
+    _section(f"Repositories ({len(repos)}{f', {forks} forks' if forks else ''}{shown})")
+    if repos:
+        _print_repos(repos, limit=REPOS_SHOWN)
+    else:
+        console.print("[dim]none public[/]")
+
+
+REPOS_SHOWN = 25
+
+
+def _print_repos(repos: list, limit: int | None = None) -> None:
+    repos = sorted(repos, key=lambda r: r.attrs.get("pushed_at") or "", reverse=True)[:limit]
+    table = Table(box=None, pad_edge=False, show_header=True, header_style="dim")
+    longest = max(len(r.value) + (7 if r.attrs.get("fork") else 0) for r in repos)
+    table.add_column("repo", no_wrap=True, min_width=min(longest, 45))
+    table.add_column("language", style="dim", no_wrap=True, min_width=10)
+    table.add_column("★", justify="right", style="dim", no_wrap=True, min_width=6)
+    table.add_column("last push", style="dim", no_wrap=True, min_width=10)
+    table.add_column("description", overflow="ellipsis", no_wrap=True, max_width=50)
+    for r in repos:
+        name = r.value + (" (fork)" if r.attrs.get("fork") else "")
+        table.add_row(_link(name, r.attrs.get("url")), r.attrs.get("language") or "",
+                      f"{r.attrs.get('stars') or 0:,}", (r.attrs.get("pushed_at") or "")[:10],
+                      r.attrs.get("description") or "")
+    console.print(table)
+
+
+def _join_links(items: list[tuple[str, str | None]]) -> Text:
+    out = Text()
+    for i, (label, url) in enumerate(items):
+        if i:
+            out.append(", ", style="dim")
+        out.append_text(_link(label, url))
+    return out
+
+
+def _utc(offset: str) -> str:
+    """+05:30 -> UTC+5:30, -03:00 -> UTC-3, +00:00 -> UTC."""
+    sign, hours, minutes = offset[0], int(offset[1:3]), offset[4:6]
+    if hours == 0 and minutes == "00":
+        return "UTC"
+    return f"UTC{sign}{hours}" + (f":{minutes}" if minutes != "00" else "")
+
+
+def _people_order(person) -> tuple:
+    roles = person.attrs.get("roles") or []
+    return ("owner" not in roles, "first commit" not in roles,
+            -(person.attrs.get("commit_count") or 0))
+
+
+def _print_people(run: Run) -> None:
+    people = [e for e in run.entities.values() if e.type is EntityType.PERSON]
+    if not people:
+        return
+    table = Table(title="Contributors", show_lines=False)
+    table.add_column("login/name")
+    table.add_column("emails")
+    table.add_column("commits", justify="right")
+    table.add_column("timezones (commits)")
+    emails_by_person: dict[str, list[str]] = {}
+    for edge in run.edges:
+        if edge.rel == "email":
+            emails_by_person.setdefault(edge.src, []).append(
+                run.entities[edge.dst].value)
+    for p in sorted(people, key=_people_order):
+        name = Text(p.attrs.get("login") or (p.attrs.get("names") or [p.value])[0])
+        for role in p.attrs.get("roles") or []:
+            name.append(f" ({role})", style="yellow")
+        table.add_row(
+            name,
+            ", ".join(emails_by_person.get(p.id, [])) or "—",
+            str(p.attrs.get("commit_count") or ""),
+            ", ".join(f"{_utc(tz)}({n})" for tz, n in
+                      (p.attrs.get("timezones") or {}).items()) or "—",
+        )
+    console.print(table)
+
+
+def _group_secrets(secrets: list) -> list[list]:
+    """Union of findings sharing the same key (fingerprint) or the exact same place."""
+    parent = list(range(len(secrets)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    seen: dict[tuple, int] = {}
+    for i, s in enumerate(secrets):
+        a = s.attrs
+        keys = [("fp", a.get("fingerprint") or s.value)]
+        if a.get("commit") and a.get("file"):
+            keys.append(("at", a["commit"], a["file"], a.get("line")))
+        for key in keys:
+            if key in seen:
+                parent[find(i)] = find(seen[key])
+            else:
+                seen[key] = i
+    groups: dict[int, list] = {}
+    for i, s in enumerate(secrets):
+        groups.setdefault(find(i), []).append(s)
+    return list(groups.values())
+
+
+def _print_secrets(run: Run) -> None:
+    secrets = [e for e in run.entities.values() if e.type is EntityType.SECRET]
+    if not secrets:
+        return
+    groups = _group_secrets(secrets)
+    groups.sort(key=lambda g: (-len({s.attrs.get("engine") or s.attrs.get("kind") for s in g}),
+                               -len(g)))
+    table = Table(title=f"Secrets / matches ({len(groups)} distinct, {len(secrets)} findings)")
+    table.add_column("secret", no_wrap=True, overflow="ellipsis", max_width=36)
+    table.add_column("type")
+    table.add_column("found by")
+    table.add_column("where", max_width=40)
+    table.add_column("verified")
+    table.add_column("source", no_wrap=True)
+    for g in groups:
+        def uniq(*keys):
+            vals = []
+            for s in g:
+                for k in keys:
+                    v = s.attrs.get(k)
+                    if v and str(v) not in vals:
+                        vals.append(str(v))
+                        break
+            return vals
+        shown = uniq("secret_prefix") or uniq("match")
+        files = uniq("file")
+        places = len({(s.attrs.get("commit"), s.attrs.get("file"), s.attrs.get("line")) for s in g})
+        where = (files[0] if files else "—") + (f" +{len(files) - 1} files" if len(files) > 1 else "")
+        if places > 1:
+            where += f" ({places} places)"
+        verified = {s.attrs.get("verified") for s in g}
+        first = next((s.attrs for s in g if s.attrs.get("url")), g[0].attrs)
+        table.add_row(
+            ", ".join(shown) or "—",
+            ", ".join(uniq("detector", "rule", "pattern")),
+            ", ".join(uniq("engine", "kind")),
+            where,
+            "yes" if True in verified else ("no" if False in verified else "—"),
+            _source_link(first),
+        )
+    console.print(table)
+    if any(s.attrs.get("url") for s in secrets):
+        console.print("[dim]Cmd/Ctrl+click a source to open it on GitHub.[/]")
+
+
+def _source_link(attrs: dict) -> Text:
+    url = attrs.get("url")
+    if not url:
+        return Text("—")
+    label = f"{str(attrs.get('commit') or '')[:7]}"
+    if attrs.get("line"):
+        label += f":L{attrs['line']}"
+    return Text(f"{label} ↗", style=Style(link=url, color="cyan"))
+
+
+if __name__ == "__main__":
+    app()

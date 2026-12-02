@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+import httpx
+
+API_ROOT = "https://api.github.com"
+_GITHUB_RE = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/(.*)$", re.I)
+_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_RESERVED = {"orgs", "users", "settings", "marketplace", "explore", "topics",
+             "sponsors", "features", "about", "login", "search", "notifications"}
+
+
+@dataclass
+class RepoRef:
+    owner: str
+    name: str
+
+    @property
+    def full(self) -> str:
+        return f"{self.owner}/{self.name}"
+
+    @property
+    def clone_url(self) -> str:
+        return f"https://github.com/{self.owner}/{self.name}.git"
+
+
+def _github_path(value: str) -> list[str] | None:
+    value = re.sub(r"^git@github\.com:", "github.com/", value.strip(), flags=re.I)
+    m = _GITHUB_RE.match(value)
+    if not m:
+        return None
+    path = re.split(r"[?#]", m.group(1), maxsplit=1)[0]
+    return [p for p in path.split("/") if p]
+
+
+def parse_repo_url(url: str) -> RepoRef:
+    parts = _github_path(url)
+    if parts is None:
+        parts = [p for p in url.strip().split("/") if p]
+    if len(parts) == 1 and _LOGIN_RE.match(parts[0]):
+        raise ValueError(f"'{url}' looks like a profile, use `gitint user` instead.")
+    if (len(parts) < 2 or parts[0].lower() in _RESERVED
+            or not _LOGIN_RE.match(parts[0])):
+        raise ValueError(f"Not a GitHub repo: {url}")
+    return RepoRef(owner=parts[0], name=parts[1].removesuffix(".git"))
+
+
+def parse_user(value: str) -> str:
+    parts = _github_path(value)
+    if parts is None:
+        login = value.strip().lstrip("@")
+    else:
+        if len(parts) > 1 and parts[0].lower() in ("orgs", "users"):
+            parts = parts[1:]
+        if not parts or parts[0].lower() in _RESERVED:
+            raise ValueError(f"Not a GitHub profile: {value}")
+        login = parts[0]
+    if not _LOGIN_RE.match(login):
+        raise ValueError(f"Not a valid GitHub login: {value}")
+    return login
+
+
+class GitHubAPI:
+    def __init__(self, token: str | None = None):
+        headers = {"Accept": "application/vnd.github+json",
+                   "User-Agent": "gitint"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        self.token = token
+        self._client = httpx.Client(headers=headers, timeout=30.0,
+                                    follow_redirects=True)
+
+    def close(self) -> None:
+        self._client.close()
+
+    def __enter__(self) -> "GitHubAPI":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def _get(self, path: str, **params) -> httpx.Response:
+        url = path if path.startswith("http") else f"{API_ROOT}{path}"
+        return self._client.get(url, params=params or None)
+
+    def repo(self, ref: RepoRef) -> dict:
+        return self._get(f"/repos/{ref.owner}/{ref.name}").json()
+
+    def user(self, login: str) -> dict:
+        return self._get(f"/users/{login}").json()
+
+    def user_orgs(self, login: str) -> list[dict]:
+        return self._get(f"/users/{login}/orgs", per_page=100).json()
+
+    def user_follows(self, login: str, kind: str, limit: int = 100) -> list[str]:
+        """Logins of `kind` ("followers" or "following"), first page only."""
+        batch = self._get(f"/users/{login}/{kind}", per_page=min(limit, 100)).json()
+        return [u["login"] for u in batch if isinstance(u, dict) and u.get("login")] \
+            if isinstance(batch, list) else []
+
+    def user_follows_page(self, login: str, kind: str, page: int) -> list[dict]:
+        """One page (100) of followers or followed accounts."""
+        batch = self._get(f"/users/{login}/{kind}", per_page=100, page=page).json()
+        if not isinstance(batch, list):
+            return []
+        return [{"login": u.get("login"), "id": u.get("id"), "type": u.get("type")}
+                for u in batch if isinstance(u, dict)]
+
+    def user_repos(self, login: str, limit: int = 100) -> list[dict]:
+        out: list[dict] = []
+        page = 1
+        while len(out) < limit:
+            batch = self._get(f"/users/{login}/repos", per_page=100, page=page,
+                              sort="pushed", type="owner").json()
+            if not isinstance(batch, list) or not batch:
+                break
+            out.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        return out[:limit]
+
+    def commit_logins(self, ref: RepoRef, limit: int = 300) -> dict[str, str]:
+        """Map lowercased commit-author email -> GitHub login from the commits API."""
+        mapping: dict[str, str] = {}
+        page = 1
+        seen = 0
+        while seen < limit:
+            batch = self._get(f"/repos/{ref.owner}/{ref.name}/commits",
+                             per_page=100, page=page).json()
+            if not isinstance(batch, list) or not batch:
+                break
+            for c in batch:
+                seen += 1
+                email = (c.get("commit", {}).get("author", {}) or {}).get("email")
+                login = (c.get("author") or {}).get("login")
+                if email and login:
+                    mapping.setdefault(email.lower(), login)
+            if len(batch) < 100:
+                break
+            page += 1
+        return mapping
+
+    def gpg_text(self, login: str) -> str:
+        r = self._client.get(f"https://github.com/{login}.gpg")
+        if r.status_code != 200 or "hasn't uploaded any GPG keys" in r.text:
+            return ""
+        return r.text if "BEGIN PGP PUBLIC KEY BLOCK" in r.text else ""
+
+    def commit_identities(self, owner: str, name: str, login: str,
+                          limit: int = 100) -> list[tuple[str, str, str]]:
+        """(name, email, sha) of commits authored or committed by `login` in a repo."""
+        batch = self._get(f"/repos/{owner}/{name}/commits", author=login,
+                          per_page=min(limit, 100)).json()
+        if not isinstance(batch, list):
+            return []
+        out = []
+        for c in batch:
+            commit = c.get("commit") or {}
+            for role in ("author", "committer"):
+                ident = commit.get(role) or {}
+                account = c.get(role) or {}
+                if (account.get("login") or "").lower() == login.lower() and ident.get("email"):
+                    out.append((ident.get("name") or "", ident["email"], c.get("sha", "")))
+        return out
+
+    def ssh_keys(self, login: str) -> list[str]:
+        r = self._client.get(f"https://github.com/{login}.keys")
+        if r.status_code != 200:
+            return []
+        return [line.strip() for line in r.text.splitlines() if line.strip()]
+
+    def rate_limit(self) -> dict:
+        return self._get("/rate_limit").json()
