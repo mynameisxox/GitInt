@@ -73,7 +73,7 @@ def _trufflehog(run: Run, repo_path: Path, repo_entity, repo: str, binary: str,
         value = (f"trufflehog:{detector}:{meta.get('commit', '')}:{meta.get('file', '')}:"
                  f"{meta.get('line', '')}:{fp}")
         _add(run, repo_entity, value, {
-            "engine": "trufflehog", "detector": detector,
+            "engine": "trufflehog", "detector": detector, "repo": repo,
             "secret_prefix": prefix(raw, str(r.get("Redacted") or "")), "fingerprint": fp,
             "file": meta.get("file"), "commit": meta.get("commit"),
             "email": meta.get("email"), "verified": r.get("Verified") if verify else None,
@@ -101,7 +101,7 @@ def _gitleaks(run: Run, repo_path: Path, repo_entity, repo: str, binary: str) ->
         value = (f"gitleaks:{f.get('RuleID')}:{f.get('Commit')}:{f.get('File')}:"
                  f"{f.get('StartLine')}:{fp}")
         _add(run, repo_entity, value, {
-            "engine": "gitleaks", "rule": f.get("RuleID"),
+            "engine": "gitleaks", "rule": f.get("RuleID"), "repo": repo,
             "secret_prefix": prefix(raw), "fingerprint": fp, "file": f.get("File"),
             "commit": f.get("Commit"), "email": f.get("Email"),
             "verified": None, "line": f.get("StartLine"),

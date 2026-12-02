@@ -20,6 +20,7 @@ Everything starts from a repo or a user, and anything GitInt finds can become th
 
 - `gitint repo <url>` — contributors from the full commit history, across all branches, tags and pull requests: names, emails, GitHub logins, commit timezones and co-authors. Plus secrets leaked anywhere in that history.
 - `gitint user <login>` — profile, emails (public, GPG keys, and the commits of their own repos), SSH keys, organizations, followers and following, and repos.
+- `gitint org <org>` — an organization's profile, public members and repos. `gitint user` on an organization runs this too.
 
 Results are shown in the terminal only; nothing is kept once GitInt exits.
 
@@ -28,29 +29,32 @@ Results are shown in the terminal only; nothing is kept once GitInt exits.
 ```sh
 gitint repo https://github.com/owner/repo
 gitint user https://github.com/some-login
+gitint org https://github.com/some-org
 ```
 
-Every command has its own help: `gitint -h repo`, `gitint -h user`, `gitint -h clean`.
+Every command has its own help: `gitint -h repo`, `gitint -h user`, `gitint -h org`, `gitint -h clean`.
 
 Any github.com link works (a file, an issue, a profile tab…), as do `owner/repo`, `login` and `@login`.
 
-By default GitInt opens a local web UI to browse the graph and launch pivots. Use `--no-ui` to stay in the terminal.
+A local web UI is planned: at the end of a run GitInt will print its URL, without opening your browser — you read the terminal results first and decide whether to explore further. `--no-ui` will skip it.
 
 ### Pivoting
 
-After a `repo` run, a menu lets you:
+Each run ends with a menu. Pick an action, and the menu comes back afterwards; when you return from another page (a contributor, a repo…), that page is shown again first.
 
-- run [Consensus](https://github.com/OSINT-Experts-Society/Consensus-OSINT) on the emails and usernames found — pick them from a checklist (`space` toggles, `a` selects all, `i` inverts, `enter` runs); GitInt asks how many to run at once (3 by default);
-- run the user analysis on one of the contributors.
+After `repo`:
 
-After a `user` run, a menu lets you:
+- analyze one of the contributors (as with `user`), or the repo's owner (user or organization);
+- run [Consensus](https://github.com/OSINT-Experts-Society/Consensus-OSINT) on the emails and usernames found — pick them from a checklist (`space` selects, `a` all, `i` invert, `enter` runs); GitInt asks how many to run at once (3 by default).
 
-- run Consensus on their emails and username, the same way;
-- list all their repos (the profile shows the latest 25), or all their followers or following, 100 per page (the profile shows the first 50);
-- analyze one of those accounts the same way — pick it from the list, or type to filter;
-- run the full repo analysis on one of their repos.
+After `user` or `org`:
 
-The menu comes back after each action, with *Go back* when you came from another screen. When there is only one thing to do (say, `repo` on a repo whose contributors have no GitHub login), it opens directly. `Ctrl+C` goes back one level, then quits.
+- list all their followers or following, or an organization's public members, 100 per page (the profile shows the first 50), and analyze one of those accounts — pick it from the list, or type to filter;
+- analyze one of a user's organizations;
+- list all their repos (the profile shows the latest 25), run the full repo analysis on one of them, or scan their own repos for secrets (cloned one by one, latest pushed first; you choose how many);
+- run Consensus on their emails and username.
+
+Consensus always comes last. When there is only one thing to do and no page to go back to, it opens directly. `Ctrl+C` goes back one level, then quits.
 
 ### `repo` options
 
@@ -67,7 +71,7 @@ Repos over 500 MB ask whether to do a full or a light clone, unless you pass `--
 
 Clones are deleted when the run ends. With `--keep-cache` they stay in `~/.cache/gitint/repos`; `gitint clean` deletes them.
 
-### `user` options
+### `user` and `org` options
 
 | Option | Effect |
 |---|---|

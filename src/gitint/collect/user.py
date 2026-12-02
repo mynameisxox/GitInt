@@ -8,12 +8,12 @@ FOLLOW_LIMIT = 50
 
 
 def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
-                 on_step=None) -> Run:
+                 on_step=None, profile: dict | None = None) -> Run:
     def step(msg: str) -> None:
         if on_step:
             on_step(msg)
 
-    profile = api.user(login)
+    profile = profile or api.user(login)
     if not profile.get("login"):
         raise LookupError(f"GitHub user not found: {login}")
     login = profile["login"]
@@ -93,6 +93,7 @@ def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
             attrs={"url": repo.get("html_url"), "language": repo.get("language"),
                    "description": repo.get("description"),
                    "stars": repo.get("stargazers_count"), "fork": repo.get("fork"),
+                   "size_kb": repo.get("size"),
                    "pushed_at": repo.get("pushed_at")},
             source=Source(kind="api", ref=f"users/{login}/repos"))
         run.link(person, repo_entity, "owns")

@@ -199,7 +199,7 @@ def _run_grep(run: Run, repo_path: Path, repo_entity, repo: str,
             seen.add((pattern, m.group(0), path))
             entity = run.upsert(
                 EntityType.SECRET, f"grep:{pattern}:{m.group(0)}:{path}",
-                attrs={"kind": "grep", "pattern": pattern, "match": m.group(0)[:200],
+                attrs={"kind": "grep", "repo": repo, "pattern": pattern, "match": m.group(0)[:200],
                        "fingerprint": fingerprint(m.group(0)),
                        "text": text.strip()[:300], "file": path, "commit": commit,
                        "line": line_no, "change": "removed" if removed else "added",

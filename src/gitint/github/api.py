@@ -108,6 +108,31 @@ class GitHubAPI:
         return [{"login": u.get("login"), "id": u.get("id"), "type": u.get("type")}
                 for u in batch if isinstance(u, dict)]
 
+    def org(self, login: str) -> dict:
+        return self._get(f"/orgs/{login}").json()
+
+    def org_members_page(self, login: str, page: int) -> list[dict]:
+        """One page (100) of an organization's public members."""
+        batch = self._get(f"/orgs/{login}/public_members", per_page=100, page=page).json()
+        if not isinstance(batch, list):
+            return []
+        return [{"login": u.get("login"), "id": u.get("id"), "type": u.get("type")}
+                for u in batch if isinstance(u, dict)]
+
+    def org_repos(self, login: str, limit: int = 100) -> list[dict]:
+        out: list[dict] = []
+        page = 1
+        while len(out) < limit:
+            batch = self._get(f"/orgs/{login}/repos", per_page=100, page=page,
+                              type="public", sort="pushed").json()
+            if not isinstance(batch, list) or not batch:
+                break
+            out.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        return out[:limit]
+
     def user_repos(self, login: str, limit: int = 100) -> list[dict]:
         out: list[dict] = []
         page = 1

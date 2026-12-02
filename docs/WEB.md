@@ -8,14 +8,18 @@ saved to disk for now (see IDEAS.md).
 
 ## Goal
 
-When you run GitInt on a repo or a user, it opens a local web page showing the
-run as an interactive graph. You click a node to see more about it and to launch
+When you run GitInt on a repo, a user or an organization, a local web page can
+show the run as an interactive graph. You click a node to see more about it and to launch
 the next lookup (analyze a contributor, analyze one of their repos, run a
 Consensus pivot) — without leaving the page. There is no global depth: the user
 drives the exploration node by node.
 
-Default behavior: `gitint repo <url>` opens the UI; `--no-ui` stays in the
-terminal. (Not wired yet — today the CLI is terminal-only.)
+Launch behavior (decided): **never open the browser automatically.** The
+terminal results come first; reading them is how the user decides whether to
+explore further. When a run finishes, GitInt starts the local server in the
+background and prints its URL (with the per-launch token) next to the terminal
+menu, which keeps working as usual. Quitting GitInt stops the server. `--no-ui`
+skips starting it. (Not wired yet — today the CLI is terminal-only.)
 
 ## Look & feel — match Third Eye
 
