@@ -375,16 +375,31 @@ def _print_accounts(run: Run, targets: list[str]) -> None:
         return
     rows.sort(key=lambda r: (r[0], -(r[1].get("confidence") or 0)))
     table = Table(title="Accounts found by Consensus")
-    table.add_column("target")
-    table.add_column("site")
-    table.add_column("confidence", justify="right")
-    table.add_column("profile", no_wrap=True, overflow="ellipsis", max_width=60)
+    table.add_column("target", overflow="fold", max_width=24)
+    table.add_column("site", no_wrap=True)
+    table.add_column("conf.", justify="right", no_wrap=True)
+    table.add_column("found", no_wrap=True)
+    table.add_column("link", overflow="fold", min_width=26)
+    previous = None
     for target, acc in rows:
         conf = acc.get("confidence")
-        table.add_row(target, str(acc.get("site") or ""),
+        table.add_row(target if target != previous else "", str(acc.get("site") or ""),
                       f"{conf:.0%}" if isinstance(conf, (int, float)) else "—",
+                      "profile" if _is_profile_url(acc["url"]) else "[dim]account[/]",
                       Text(acc["url"], style=Style(link=acc["url"], color="cyan")))
+        previous = target
     console.print(table)
+    console.print("[dim]account: the site confirms an account but has no public profile "
+                  "page, so the link is the site itself.[/]")
+
+
+def _is_profile_url(url: str) -> bool:
+    """A link to a page of its own, not just the site's home or login page."""
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    path = parsed.path.strip("/").lower()
+    return bool(path or parsed.query) and path not in ("login", "signin", "sign-in", "signup",
+                                                        "register", "account", "accounts")
 
 
 def _pivot_candidates(run: Run) -> list:
