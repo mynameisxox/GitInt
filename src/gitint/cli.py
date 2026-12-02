@@ -457,7 +457,7 @@ def _run_action(action) -> bool:
 def _with_consensus(items: list, cfg: Config, run: Run, live: bool) -> list:
     """Consensus always comes last in a menu, just before Go back / Quit."""
     if _pivot_candidates(run):
-        items.append(("Run Consensus on an email or username",
+        items.append(("Consensus lookup",
                       lambda: _offer_pivots(cfg, run, live=live)))
     return items
 
@@ -481,9 +481,9 @@ def _repo_menu(cfg: Config, api: GitHubAPI, run: Run, name: str, live: bool,
     def build():
         items = []
         if _contributors_with_login(run):
-            items.append(("Analyze one of the contributors", analyze_contributor))
+            items.append(("Contributor analysis", analyze_contributor))
         if owner.lower() != (parent or "").lower():
-            items.append((f"Analyze the owner, {owner}{' (organization)' if is_org else ''}",
+            items.append((f"Owner analysis ({owner}{', organization' if is_org else ''})",
                           lambda: _account_flow(cfg, api, owner, live=live, parent=name)))
         return _with_consensus(items, cfg, run, live)
 
@@ -550,12 +550,12 @@ def _user_menu(cfg: Config, api: GitHubAPI, run: Run, login: str, live: bool,
         for rel, kind in (("followed_by", "followers"), ("follows", "following")):
             total = person.attrs.get(kind) or 0
             if total > len(_linked(run, person.id, rel)):
-                items.append((f"List all {total:,} {kind} (100 per page)",
+                items.append((f"{kind.capitalize()} list ({total:,})",
                               lambda kind=kind: analyze(_browse_accounts(pager(kind)))))
         if person.attrs.get("followers") or person.attrs.get("following"):
-            items.append(("Analyze one of their followers or following", pick_follow))
+            items.append(("Followers/following analysis", pick_follow))
         if _linked(run, person.id, "member_of"):
-            items.append(("Analyze one of their organizations", pick_org))
+            items.append(("Org analysis", pick_org))
         _repo_items(items, cfg, api, run, _linked(run, person.id, "owns"), login, live)
         return _with_consensus(items, cfg, run, live)
 
@@ -576,10 +576,10 @@ def _org_menu(cfg: Config, api: GitHubAPI, run: Run, login: str, live: bool,
         items = []
         shown = len(_linked(run, org.id, "member"))
         if (org.attrs.get("members_first_page") or 0) > shown:
-            items.append(("List all public members (100 per page)",
+            items.append(("Members list",
                           lambda: analyze(_browse_accounts(members))))
         if shown:
-            items.append(("Analyze one of their members",
+            items.append(("Member analysis",
                           lambda: analyze(_pick_account(members))))
         _repo_items(items, cfg, api, run, _linked(run, org.id, "owns"), login, live)
         return _with_consensus(items, cfg, run, live)
@@ -590,13 +590,13 @@ def _org_menu(cfg: Config, api: GitHubAPI, run: Run, login: str, live: bool,
 def _repo_items(items: list, cfg: Config, api: GitHubAPI, run: Run, repos: list,
                 owner: str, live: bool) -> None:
     if len(repos) > REPOS_SHOWN:
-        items.append((f"List all {len(repos)} repos", lambda: (
+        items.append((f"Repositories list ({len(repos)})", lambda: (
             _section(f"Repositories of {owner} ({len(repos)})"), _print_repos(repos))[-1]))
     if repos:
-        items.append(("Analyze one of their repos (full clone, contributors, secrets)",
+        items.append(("Repository analysis",
                       lambda: _pick_and_analyze_repo(cfg, api, repos, owner, live=live)))
     if any(not r.attrs.get("fork") for r in repos):
-        items.append(("Scan their repos for secrets",
+        items.append(("Secret scan",
                       lambda: _scan_repos(cfg, run, repos)))
 
 
@@ -704,7 +704,7 @@ def _browse_accounts(pager: _Pages) -> str | None:
 
         choices = _page_nav(pager, page, len(accounts))
         if accounts:
-            choices.append(questionary.Choice("Analyze one on this page…", "__pick"))
+            choices.append(questionary.Choice("Account analysis…", "__pick"))
         choices.append(questionary.Choice("Back to menu", "__back"))
         try:
             action = questionary.select("Page:", choices=choices).unsafe_ask()
@@ -1012,7 +1012,7 @@ def _print_repos(repos: list, limit: int | None = None) -> None:
 
 def _scan_hint(run: Run, repos: list) -> None:
     if not run.meta.get("secrets_scanned") and any(not r.attrs.get("fork") for r in repos):
-        console.print('[dim]Secrets not scanned — pick "Scan their repos for secrets" in the menu.[/]')
+        console.print('[dim]Secrets not scanned — pick "Secret scan" in the menu.[/]')
 
 
 def _join_links(items: list[tuple[str, str | None]]) -> Text:
