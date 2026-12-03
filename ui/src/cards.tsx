@@ -64,12 +64,12 @@ const Handles = () => (
   </>
 )
 
-function Shell({ children, tone = "default", analyzed }: { children: ReactNode; tone?: "default" | "danger"; analyzed?: boolean }) {
+function Shell({ children, tone = "default", analyzed }: { children: ReactNode; tone?: "default" | "danger" | "consensus"; analyzed?: boolean }) {
   return (
     <div
       style={{ width: CARD_WIDTH }}
       className={`card relative rounded-[14px] bg-raised text-ui shadow-raised ${
-        tone === "danger" ? "ring-1 ring-danger/35" : analyzed ? "ring-1 ring-fg/25" : ""
+        tone === "danger" ? "ring-1 ring-danger/35" : tone === "consensus" ? "ring-1 ring-orange/30" : analyzed ? "ring-1 ring-fg/25" : ""
       }`}
     >
       <Handles />
@@ -756,24 +756,24 @@ function Consensus({ card, actions }: { card: ConsensusCard; actions: CardAction
             .join(" · ")
         : "No account found"
   return (
-    <Shell>
-      <div className="flex items-start gap-3 px-3.5 pt-3.5 pb-3">
-        <div className={`grid size-9 shrink-0 place-items-center rounded-[9px] bg-surface ${i.running ? "radar text-fg" : "text-fg-muted"}`}>
-          <ConsensusMark className="size-4" />
+    <Shell tone="consensus">
+      {/* Consensus's color: GitHub's orange, washing down from the top. */}
+      <div className="flex items-start gap-3 rounded-t-[14px] bg-gradient-to-b from-orange/[0.09] to-transparent px-3.5 pt-3.5 pb-3">
+        <div className="grid size-9 shrink-0 place-items-center rounded-[9px] bg-orange/[0.14] text-orange">
+          {i.running ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin-slow" /> : <ConsensusMark className="size-4" />}
         </div>
         <div className="min-w-0 flex-1">
           <div className="nodrag w-fit max-w-full cursor-text truncate font-mono text-[0.8rem] font-medium text-fg select-text" title={i.value}>
             {i.kind === "username" ? `@${i.value}` : i.value}
           </div>
           <div className={`truncate text-caption ${failed ? "text-danger" : "text-fg-subtle"}`} role={i.running ? "status" : undefined}>
-            Consensus · {sub}
+            <span className="font-medium text-orange">Consensus</span> · {sub}
           </div>
         </div>
         {/* Usernames only: an email search checks the same sites either way. */}
         {i.kind === "username" && !i.running && !failed && !i.deep && (i.ran || i.job?.state === "done") ? <DeepButton ident={i} actions={actions} /> : null}
       </div>
       {failed && i.job?.error ? <p className="-mt-1 line-clamp-3 px-3.5 pb-3 text-caption text-fg-subtle">{i.job.error}</p> : null}
-      {i.running && !i.accounts.length ? <Scanning /> : null}
       {profiles.length ? <Profiles accounts={profiles} /> : null}
       {bare.length ? (
         <Section label="Account exists" count={bare.length}>
@@ -786,7 +786,7 @@ function Consensus({ card, actions }: { card: ConsensusCard; actions: CardAction
                 rel="noreferrer noopener"
                 style={{ animationDelay: `${Math.min(n, 20) * 25}ms` }}
                 title={`${a.url} — account confirmed, no public profile page`}
-                className="rise press nodrag inline-flex h-5 items-center rounded-md bg-ink/[0.05] px-1.5 text-caption font-medium text-fg-muted hover:bg-ink/[0.12] hover:text-fg"
+                className="rise press nodrag inline-flex h-5 items-center rounded-md bg-orange/[0.08] px-1.5 text-caption font-medium text-fg-muted hover:bg-orange/[0.16] hover:text-orange"
               >
                 {a.site}
               </a>
@@ -810,9 +810,9 @@ function DeepButton({ ident, actions }: { ident: Ident; actions: CardActions }) 
           ? `Search ${ident.value} again, deep: about 9,400 checks, about 6 min. This search was fast, 300 sites.`
           : "Consensus is not installed: pick Consensus lookup once in the terminal menu"
       }
-      className="press nodrag inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-ink/[0.08] px-2 text-caption font-medium text-fg hover:bg-ink/[0.14] disabled:opacity-40"
+      className="press nodrag inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-orange/[0.12] px-2 text-caption font-medium text-fg hover:bg-orange/[0.2] disabled:opacity-40"
     >
-      <Layers aria-hidden="true" className="size-3.5 text-consensus" strokeWidth={2} />
+      <Layers aria-hidden="true" className="size-3.5 text-orange" strokeWidth={2} />
       Deep search
     </button>
   )
@@ -832,27 +832,16 @@ function Profiles({ accounts }: { accounts: Account[] }) {
               target="_blank"
               rel="noreferrer noopener"
               title={`${a.url}${a.confidence != null ? ` · ${Math.round(a.confidence * 100)}% confidence` : ""}`}
-              className="press nodrag flex h-7 items-center gap-2 rounded-lg px-1.5 hover:bg-hover"
+              className="group/link press nodrag flex h-7 items-center gap-2 rounded-lg px-1.5 hover:bg-orange/[0.08]"
             >
               <span className="shrink-0 font-medium text-fg">{a.site}</span>
               <span className="truncate text-caption text-fg-subtle">{pathOf(a.url)}</span>
-              <ArrowUpRight aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
+              <ArrowUpRight aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-fg-subtle group-hover/link:text-orange" strokeWidth={1.75} />
             </a>
           </li>
         ))}
       </ul>
       {accounts.length > limit ? <MoreButton open={open} hidden={accounts.length - limit} onClick={() => setOpen((v) => !v)} /> : null}
-    </div>
-  )
-}
-
-/** Placeholder rows while Consensus works, swept by a highlight. */
-function Scanning() {
-  return (
-    <div aria-hidden="true" className="space-y-2 border-t border-line px-3.5 py-3">
-      {[72, 54, 64].map((w, n) => (
-        <div key={n} className="scan h-3 rounded-md bg-ink/[0.05]" style={{ width: `${w}%`, animationDelay: `${n * 120}ms` }} />
-      ))}
     </div>
   )
 }

@@ -25,6 +25,8 @@
   --color-on-solid: oklch(0.18 0 0);
   /* The mark on the Consensus button: the text color here. */
   --color-consensus: oklch(0.94 0 0);
+  /* GitHub's orange (Primer's orange-3 on dark), the Consensus card's color. */
+  --color-orange: #f0883e;
   --color-danger: oklch(0.7 0.17 25);
   --color-danger-soft: oklch(0.7 0.17 25 / 0.12);
   --color-success: oklch(0.74 0.15 150);
@@ -81,6 +83,8 @@
   --color-on-solid: oklch(0.985 0 0);
   /* Consensus's orange, for its mark on the Consensus button. */
   --color-consensus: oklch(0.66 0.17 52);
+  /* GitHub's orange (Primer's severe orange on light), readable on white. */
+  --color-orange: #bc4c00;
   --color-danger: oklch(0.56 0.2 25);
   --color-danger-soft: oklch(0.56 0.2 25 / 0.1);
   --color-success: oklch(0.58 0.15 150);
@@ -119,8 +123,12 @@
     outline: 2px solid var(--color-fg);
     outline-offset: 2px;
   }
-  button {
-    cursor: default;
+  /* Everything that can be clicked says so. */
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="radio"],
+  summary {
+    cursor: pointer;
   }
 }
 
@@ -318,40 +326,6 @@
     transform: translateY(4px);
   }
 }
-/* Placeholder rows while Consensus searches. */
-.scan {
-  background: linear-gradient(90deg, color-mix(in oklab, var(--color-ink) 4%, transparent) 30%, color-mix(in oklab, var(--color-ink) 12%, transparent) 50%, color-mix(in oklab, var(--color-ink) 4%, transparent) 70%) 0 0 / 300% 100%;
-  animation: scan 1.4s linear infinite;
-}
-@keyframes scan {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: 0% 0;
-  }
-}
-.radar {
-  position: relative;
-}
-.radar::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-ink) 35%, transparent);
-  animation: ping 1.6s var(--ease-out-soft) infinite;
-}
-@keyframes ping {
-  from {
-    opacity: 0.9;
-    transform: scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: scale(1.5);
-  }
-}
 
 /* Links fade in with the card they lead to. */
 .react-flow__edge.edge-enter :is(.react-flow__edge-path, .react-flow__edge-text, .react-flow__edge-textbg) {
@@ -367,8 +341,6 @@
   .react-flow__node > :is(.card, .frame),
   .react-flow__node > :is(.card, .frame)::after,
   .rise,
-  .scan,
-  .radar::after,
   .react-flow__edge * {
     animation: none !important;
     transition: none !important;
@@ -406,6 +378,13 @@
 .react-flow__edge.member .react-flow__edge-path {
   stroke: color-mix(in oklab, var(--color-ink) 8%, transparent);
 }
+/* A row's link to its Consensus card, in Consensus's orange. */
+.react-flow__edge.consensus .react-flow__edge-path {
+  stroke: color-mix(in oklab, var(--color-orange) 45%, transparent);
+}
+.react-flow__edge.consensus.hot .react-flow__edge-path {
+  stroke: var(--color-orange);
+}
 /* The links of the hovered card. */
 .react-flow__edge.hot .react-flow__edge-path {
   stroke: color-mix(in oklab, var(--color-ink) 55%, transparent);
@@ -423,31 +402,6 @@
   fill: var(--color-fg-subtle);
   font-size: 11px;
   font-family: var(--font-sans);
-}
-.react-flow__controls {
-  box-shadow: var(--elev-raised);
-  border-radius: 10px;
-  overflow: hidden;
-  background: var(--color-raised);
-}
-.react-flow__controls-button {
-  background: var(--color-raised);
-  border: 0;
-  border-bottom: 1px solid var(--color-line);
-  color: var(--color-fg-muted);
-  width: 30px;
-  height: 30px;
-  padding: 7px;
-}
-.react-flow__controls-button:last-child {
-  border-bottom: 0;
-}
-.react-flow__controls-button:hover {
-  background: color-mix(in oklab, var(--color-raised), var(--color-ink) 5%);
-  color: var(--color-fg);
-}
-.react-flow__controls-button svg {
-  fill: currentColor;
 }
 .react-flow__minimap {
   background: var(--color-surface);
