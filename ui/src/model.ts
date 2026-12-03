@@ -45,6 +45,8 @@ export interface Ident {
   running: boolean
   /** Has a Consensus card of its own: running, ran, or found something. */
   active: boolean
+  /** A deep search has run on it: a fast one only checks the most common sites. */
+  deep: boolean
 }
 
 export interface ContributionInfo {
@@ -194,8 +196,10 @@ export interface ViewOptions {
   filters: Map<string, string>
   /** Consensus targets clicked but not reported by GitInt yet. */
   pending: Set<string>
-  /** Contributors dragged out of their repo's grid. */
+  /** Contributors dragged out of their repo's grid, left where they were dropped. */
   detached: Set<string>
+  /** Contributors out of their grid since the layout was reset: in the repo's column, tidily. */
+  pulled: Set<string>
   /** Analyses clicked but not reported by GitInt yet, by "account:login" or "repo:owner/name". */
   analyzing: Map<string, { kind: Analysis["kind"]; target: string; parent: string | null }>
 }
@@ -256,6 +260,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const job = state.jobs[e.value.toLowerCase()] ?? null
     const ran = e.sources.some((s) => s.kind === "pivot" && s.ref === "consensus")
     const running = job?.state === "running" || (!job && opts.pending.has(e.value.toLowerCase()))
+    const deep = e.sources.some((s) => s.kind === "pivot" && s.ref === "consensus" && s.detail === "deep") || (job?.deep === true && job.state === "done")
     return {
       id: e.id,
       kind: isEmail ? "email" : "username",
@@ -268,6 +273,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       job,
       running,
       active: running || ran || Boolean(job) || accounts.length > 0,
+      deep,
     }
   }
   const idents = (owner: string) => ({
@@ -510,7 +516,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         } else if (opts.detached.has(p.id) && !pageIds.has(p.id) && !explored(c)) {
           // Once explored it joins the column, where its own results have room.
           place(p.id, node, "contributor").free = true
-        } else if (pageIds.has(p.id) || explored(c)) place(p.id, node, "contributor")
+        } else if (pageIds.has(p.id) || explored(c) || opts.pulled.has(p.id)) place(p.id, node, "contributor")
         else loose.push(p)
       }
       if (loose.length) {

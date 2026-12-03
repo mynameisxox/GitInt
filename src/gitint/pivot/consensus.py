@@ -59,6 +59,7 @@ class PivotResult:
     mode: str
     ok: bool
     accounts: list[dict] = field(default_factory=list)
+    deep: bool = False
     error_tail: str = ""
 
 
@@ -86,7 +87,7 @@ def run_consensus_cmd(target: str, binary: str, out_dir: Path, live: bool = Fals
                 proc = subprocess.run([*cmd, "-q"], stdout=fh, stderr=subprocess.STDOUT,
                                       env=_ENV, check=False)
 
-    result = PivotResult(target, mode, ok=proc.returncode == 0 and data.exists())
+    result = PivotResult(target, mode, ok=proc.returncode == 0 and data.exists(), deep=deep)
     if not result.ok:
         if log.exists():
             result.error_tail = "\n".join(log.read_text(errors="replace").splitlines()[-10:])
@@ -116,7 +117,10 @@ def _found_accounts(path: Path) -> list[dict]:
 
 def record_pivot(run: Run, result: PivotResult) -> None:
     etype = EntityType.EMAIL if result.mode == "email" else EntityType.USERNAME
-    target = run.upsert(etype, result.target, source=Source(kind="pivot", ref="consensus"))
+    # The search's depth, so the web view can offer a deep one after a fast one.
+    depth = ("deep" if result.deep else "fast") if result.ok else ""
+    target = run.upsert(etype, result.target,
+                        source=Source(kind="pivot", ref="consensus", detail=depth))
     for acc in result.accounts:
         account = run.upsert(EntityType.ACCOUNT, acc["url"], attrs=acc,
                              source=Source(kind="pivot", ref="consensus",

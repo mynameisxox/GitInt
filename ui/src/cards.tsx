@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   KeyRound,
+  Layers,
   LoaderCircle,
   RotateCw,
   ScanSearch,
@@ -39,9 +40,11 @@ import { CARD_WIDTH, FRAME_HEADER } from "./layout"
 import { fmt } from "./model"
 import { outline, register, unregister } from "./membrane"
 import { ConsensusMark } from "./icons"
+import type { SearchDepth } from "./api"
 
 export interface CardActions {
-  consensus: (target: string) => void
+  /** Looks an email or username up; `mode` overrides the depth picked in Search tools. */
+  consensus: (target: string, mode?: SearchDepth) => void
   consensusReady: boolean
   /** Starts GitInt's analysis of an account or repo; its page hangs from `from`. */
   analyze: (target: Target, from: string | null) => void
@@ -623,13 +626,19 @@ function Secrets({ card }: { card: SecretsCard }) {
         {groups.map((g) => (
           <li key={g.key} className="flex h-8 items-center gap-2 rounded-lg px-1.5" title={`Found by ${g.engines} in ${g.where}`}>
             <span className="nodrag min-w-0 shrink cursor-text truncate font-mono text-[0.78rem] text-fg select-text">{g.shown}</span>
+            {/* The type gives way first, cut with an ellipsis, never clipped mid-letter. */}
             {g.type ? (
-              <span className="min-w-0 shrink-[2] truncate">
-                <Chip>{g.type}</Chip>
+              <span className="flex max-w-[45%] min-w-0 shrink-0">
+                <span
+                  title={g.type}
+                  className="h-5 min-w-0 truncate rounded-md bg-ink/[0.06] px-1.5 text-caption leading-5 font-medium text-fg-muted"
+                >
+                  {g.type}
+                </span>
               </span>
             ) : null}
             {g.verified ? <Chip tone="danger">live</Chip> : null}
-            <span className="ml-auto" />
+            <span className="ml-auto shrink-0" />
             <ExternalLink href={g.url} label="Open the source on GitHub" />
           </li>
         ))}
@@ -728,12 +737,13 @@ function PageButton({ label, disabled, onClick, children }: { label: string; dis
 
 // ---- what Consensus found for one email or username ----
 
-function Consensus({ card }: { card: ConsensusCard }) {
+function Consensus({ card, actions }: { card: ConsensusCard; actions: CardActions }) {
   const i = card.ident
   const profiles = i.accounts.filter((a) => a.profile)
   const bare = i.accounts.filter((a) => !a.profile)
   const failed = !i.running && i.job?.state === "failed"
-  const deep = i.job?.deep ? " deep, about 6 min" : ""
+  // Only a username search takes longer when deep.
+  const deep = i.job?.deep && i.kind === "username" ? " deep, about 6 min" : ""
   const sub = i.running
     ? i.accounts.length
       ? `Searching again${deep ? ` (${deep.trim()})` : ""}…`
@@ -759,6 +769,8 @@ function Consensus({ card }: { card: ConsensusCard }) {
             Consensus · {sub}
           </div>
         </div>
+        {/* Usernames only: an email search checks the same sites either way. */}
+        {i.kind === "username" && !i.running && !failed && !i.deep && (i.ran || i.job?.state === "done") ? <DeepButton ident={i} actions={actions} /> : null}
       </div>
       {failed && i.job?.error ? <p className="-mt-1 line-clamp-3 px-3.5 pb-3 text-caption text-fg-subtle">{i.job.error}</p> : null}
       {i.running && !i.accounts.length ? <Scanning /> : null}
@@ -783,6 +795,26 @@ function Consensus({ card }: { card: ConsensusCard }) {
         </Section>
       ) : null}
     </Shell>
+  )
+}
+
+/** After a fast search: the same lookup, on every site Consensus knows. */
+function DeepButton({ ident, actions }: { ident: Ident; actions: CardActions }) {
+  return (
+    <button
+      type="button"
+      disabled={!actions.consensusReady}
+      onClick={() => actions.consensus(ident.value, "deep")}
+      title={
+        actions.consensusReady
+          ? `Search ${ident.value} again, deep: about 9,400 checks, about 6 min. This search was fast, 300 sites.`
+          : "Consensus is not installed: pick Consensus lookup once in the terminal menu"
+      }
+      className="press nodrag inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-ink/[0.08] px-2 text-caption font-medium text-fg hover:bg-ink/[0.14] disabled:opacity-40"
+    >
+      <Layers aria-hidden="true" className="size-3.5 text-consensus" strokeWidth={2} />
+      Deep search
+    </button>
   )
 }
 
@@ -861,6 +893,6 @@ export const CardView = memo(function CardView({ id, data, width, height }: Node
     case "frame":
       return <Frame card={card} actions={actions} width={width ?? 0} height={height ?? 0} />
     case "consensus":
-      return <Consensus card={card} />
+      return <Consensus card={card} actions={actions} />
   }
 })

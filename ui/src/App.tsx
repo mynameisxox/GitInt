@@ -11,7 +11,7 @@ import {
   type Edge,
   type OnNodeDrag,
 } from "@xyflow/react"
-import { BookMarked, Building2, ChevronUp, CircleAlert, Info, LayoutDashboard, LoaderCircle, Moon, Regex, Sun, Unplug, UserRound } from "lucide-react"
+import { BookMarked, Building2, ChevronUp, CircleAlert, Info, LayoutDashboard, LoaderCircle, Moon, Network, Orbit, Regex, Sun, Unplug, UserRound } from "lucide-react"
 import {
   AuthError,
   checkGrep,
@@ -25,7 +25,7 @@ import {
   type SessionState,
 } from "./api"
 import { buildView, fmt, type TreeNode, type View } from "./model"
-import { CARD_WIDTH, layout, type Point, type Size } from "./layout"
+import { CARD_WIDTH, layout, type Arrangement, type Point, type Size } from "./layout"
 import { CardView, type CardActions, type CardNode } from "./cards"
 import { useMotion } from "./motion"
 import { FloatingEdge } from "./edges"
@@ -78,7 +78,7 @@ interface Structure {
   key: string
 }
 
-function structureOf(view: View | null): Structure {
+function structureOf(view: View | null, arrangement: Arrangement): Structure {
   const s: Structure = { ids: [], edges: [], parent: new Map(), children: new Map(), frameOf: new Map(), depth: new Map(), key: "" }
   if (!view) return s
   const shape: string[] = []
@@ -100,7 +100,8 @@ function structureOf(view: View | null): Structure {
         source: parent.id,
         sourceHandle: n.handle,
         target: n.id,
-        ...(n.free ? { type: "float" } : {}),
+        // Radial, links leave through whichever sides face each other.
+        ...(n.free || arrangement === "radial" ? { type: "float" } : {}),
         label: n.rel,
         labelBgPadding: [6, 3],
         labelBgBorderRadius: 6,
@@ -112,8 +113,8 @@ function structureOf(view: View | null): Structure {
   const known = new Set(s.ids)
   for (const c of view.cross)
     if (known.has(c.src) && known.has(c.dst))
-      s.edges.push({ id: `x:${c.src}->${c.dst}`, source: c.src, target: c.dst, label: c.rel, className: "cross" })
-  s.key = shape.join(";")
+      s.edges.push({ id: `x:${c.src}->${c.dst}`, source: c.src, target: c.dst, type: "float", label: c.rel, className: "cross" })
+  s.key = `${arrangement}:${shape.join(";")}`
   return s
 }
 
@@ -128,6 +129,15 @@ function Graph() {
   const [analyzing, setAnalyzing] = useState<Map<string, { kind: Analysis["kind"]; target: string; parent: string | null }>>(new Map())
   /** Cards dragged out of a grid, at their place relative to their repo's. */
   const [detached, setDetached] = useState<Map<string, Point>>(new Map())
+  /** Cards dragged out of a grid, then tidied up by a reset: they stay out, laid out with the rest. */
+  const [pulled, setPulled] = useState<Set<string>>(new Set())
+  // Radial (around the first page) or a left-to-right tree: radial unless changed, remembered.
+  const [arrangement, setArrangement] = useState<Arrangement>(() =>
+    localStorage.getItem("gitint.arrangement") === "tree" ? "tree" : "radial",
+  )
+  useEffect(() => localStorage.setItem("gitint.arrangement", arrangement), [arrangement])
+  /** The card under the pointer: its links stand out, faint cross links included. */
+  const [hovered, setHovered] = useState<string | null>(null)
   const [version, setVersion] = useState(0)
   const [toast, setToast] = useState<string | null>(null)
   // How deep Consensus searches from this page: fast unless changed, remembered.
@@ -161,10 +171,10 @@ function Graph() {
   const flow = useReactFlow()
 
   const view: View | null = useMemo(
-    () => (state ? buildView(state, { pages, filters, pending, analyzing, detached: new Set(detached.keys()) }) : null),
-    [state, pages, filters, pending, analyzing, detached],
+    () => (state ? buildView(state, { pages, filters, pending, analyzing, detached: new Set(detached.keys()), pulled }) : null),
+    [state, pages, filters, pending, analyzing, detached, pulled],
   )
-  const structure = useMemo(() => structureOf(view), [view])
+  const structure = useMemo(() => structureOf(view, arrangement), [view, arrangement])
 
   // Targets clicked but not yet reported by GitInt.
   useEffect(() => {
@@ -202,13 +212,13 @@ function Graph() {
         setFilters((m) => new Map(m).set(id, query))
         setPages((m) => new Map(m).set(id, 0))
       },
-      consensus: async (target) => {
+      consensus: async (target, mode = depth) => {
         const key = target.toLowerCase()
         setPending((p) => new Set(p).add(key))
         reveal.current = (v) =>
           [...v.cards.values()].find((c) => c.kind === "consensus" && c.ident.value.toLowerCase() === key)?.id
         try {
-          await startConsensus(target, depth)
+          await startConsensus(target, mode)
           refresh()
         } catch (e) {
           setPending((p) => {
@@ -295,7 +305,7 @@ function Graph() {
     if (!signature || !view) return
     const sizes = new Map<string, Size>()
     for (const n of nodes) if (n.measured?.width) sizes.set(n.id, { width: n.measured.width, height: n.measured.height! })
-    const { positions, frames } = layout(view.roots, (id) => sizes.get(id), (id) => detached.get(id))
+    const { positions, frames } = layout(view.roots, (id) => sizes.get(id), (id) => detached.get(id), arrangement)
 
     // The layout's places plus the moves made by hand, inherited down the tree.
     const targets = new Map<string, Point>()
@@ -316,7 +326,7 @@ function Graph() {
       if (first) {
         fitted.current = true
         lastPages.current = pagesNow.length
-        frameStart(flow, targets, pagesNow)
+        frameStart(flow, targets, sizes, pagesNow, arrangement)
         return
       }
       if (pagesNow.length > lastPages.current) {
@@ -332,8 +342,8 @@ function Graph() {
       const p = id ? targets.get(id) : undefined
       if (!id || !p) return
       reveal.current = null
-      // Not while a card is leaving its grid: the camera would move under it.
-      motion.afterEscape(() => ensureVisible(flow, p, sizes.get(id) ?? { width: CARD_WIDTH, height: 180 }))
+      // Along with the cards, at their pace: the view does not move after they have landed.
+      ensureVisible(flow, p, sizes.get(id) ?? { width: CARD_WIDTH, height: 180 }, Math.max(560, motion.remaining()))
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature])
@@ -381,7 +391,7 @@ function Graph() {
     }
     const frame = structure.frameOf.get(node.id) ?? null
     const parent = structure.parent.get(node.id)
-    const home = detached.has(node.id) && parent ? `frame:${parent}:contributors` : null
+    const home = (detached.has(node.id) || pulled.has(node.id)) && parent ? `frame:${parent}:contributors` : null
     drag.current = { id: node.id, start: { ...node.position }, followers, frame, home, outside: false, over: false }
     motion.hold([node.id, ...followers.keys()])
     motion.lift(node.id, true)
@@ -442,6 +452,11 @@ function Graph() {
         next.delete(node.id)
         return next
       })
+      setPulled((m) => {
+        const next = new Set(m)
+        next.delete(node.id)
+        return next
+      })
       motion.flash(d.home, "taken", 600)
       return
     }
@@ -453,11 +468,26 @@ function Graph() {
     }
   }
 
+  /** Every card to a clean place: moves by hand forgotten, cards pulled out of a grid stay out, tidied up. */
   const resetLayout = () => {
     offsets.current.clear()
+    if (detached.size) setPulled((m) => new Set([...m, ...detached.keys()]))
     setDetached(new Map())
     setVersion((v) => v + 1)
   }
+
+  const switchArrangement = () => {
+    resetLayout()
+    setArrangement((a) => (a === "radial" ? "tree" : "radial"))
+  }
+
+  const edges = useMemo(
+    () =>
+      hovered
+        ? motion.edges.map((e) => (e.source === hovered || e.target === hovered ? { ...e, className: `${e.className ?? ""} hot` } : e))
+        : motion.edges,
+    [motion.edges, hovered],
+  )
 
   const focus = (page: Page) => {
     const n = flow.getNode(page.id)
@@ -488,13 +518,15 @@ function Graph() {
         ) : (
           <ReactFlow
             nodes={nodes}
-            edges={motion.edges}
+            edges={edges}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
             onNodesChange={onNodesChange}
             onNodeDragStart={onNodeDragStart}
             onNodeDrag={onNodeDrag}
             onNodeDragStop={onNodeDragStop}
+            onNodeMouseEnter={(_, n) => setHovered(n.id)}
+            onNodeMouseLeave={() => setHovered(null)}
             nodesConnectable={false}
             elementsSelectable={false}
             nodeDragThreshold={4}
@@ -506,8 +538,15 @@ function Graph() {
             proOptions={{ hideAttribution: true }}
           >
             <Controls showInteractive={false} position="bottom-left">
-              <ControlButton onClick={resetLayout} title="Put every card back in its place" aria-label="Reset layout">
+              <ControlButton onClick={resetLayout} title="Tidy up: every card to a clean place" aria-label="Tidy up the layout">
                 <LayoutDashboard aria-hidden="true" strokeWidth={1.75} />
+              </ControlButton>
+              <ControlButton
+                onClick={switchArrangement}
+                title={arrangement === "radial" ? "Arrange as a left-to-right tree" : "Arrange around the first page"}
+                aria-label={arrangement === "radial" ? "Tree layout" : "Radial layout"}
+              >
+                {arrangement === "radial" ? <Network aria-hidden="true" strokeWidth={1.75} /> : <Orbit aria-hidden="true" strokeWidth={1.75} />}
               </ControlButton>
             </Controls>
             <MiniMap
@@ -537,7 +576,13 @@ function Graph() {
 }
 
 /** The whole graph when it fits readably, otherwise its start at a readable zoom. */
-function frameStart(flow: ReturnType<typeof useReactFlow>, positions: Map<string, Point>, pages: Page[]) {
+function frameStart(
+  flow: ReturnType<typeof useReactFlow>,
+  positions: Map<string, Point>,
+  sizes: Map<string, Size>,
+  pages: Page[],
+  arrangement: Arrangement,
+) {
   const bounds = flow.getNodesBounds([...flow.getNodes()])
   const el = document.querySelector(".react-flow") as HTMLElement | null
   const w = el?.clientWidth ?? innerWidth
@@ -549,11 +594,17 @@ function frameStart(flow: ReturnType<typeof useReactFlow>, positions: Map<string
   }
   const start = positions.get(pages[0]?.id ?? "") ?? { x: 0, y: 0 }
   const zoom = 0.8
+  if (arrangement === "radial") {
+    // The first page in the middle, what hangs from it all around.
+    const s = sizes.get(pages[0]?.id ?? "") ?? { width: CARD_WIDTH, height: 240 }
+    flow.setCenter(start.x + s.width / 2, start.y + s.height / 2, { zoom: Math.max(fit, 0.55) })
+    return
+  }
   flow.setViewport({ x: 48 - start.x * zoom, y: 40 - start.y * zoom, zoom })
 }
 
 /** Pans just enough to show a card, keeping the zoom. */
-function ensureVisible(flow: ReturnType<typeof useReactFlow>, p: Point, size: Size) {
+function ensureVisible(flow: ReturnType<typeof useReactFlow>, p: Point, size: Size, duration = 700) {
   const el = document.querySelector(".react-flow") as HTMLElement | null
   if (!el) return
   const { x, y, zoom } = flow.getViewport()
@@ -563,7 +614,7 @@ function ensureVisible(flow: ReturnType<typeof useReactFlow>, p: Point, size: Si
   const bottom = top + el.clientHeight / zoom
   const margin = 40 / zoom
   if (p.x >= left + margin && p.y >= top + margin && p.x + size.width <= right - margin && p.y + Math.min(size.height, 360) <= bottom - margin) return
-  flow.setCenter(p.x + size.width / 2, p.y + Math.min(size.height, 360) / 2, { zoom, duration: 700 })
+  flow.setCenter(p.x + size.width / 2, p.y + Math.min(size.height, 360) / 2, { zoom, duration })
 }
 
 /** The open-source tools GitInt runs, besides the GitHub API. */
@@ -778,6 +829,8 @@ function TopBar({
   theme: "dark" | "light"
   onTheme: () => void
 }) {
+  const start = state?.pages[0]
+  const StartIcon = PAGE_ICONS[start?.kind ?? "user"]
   const running = state ? Object.values(state.jobs).filter((j) => j.state === "running").length : 0
   const analyses = state ? Object.values(state.analyses ?? {}).filter((a) => a.state === "running").length : 0
   const work = [
@@ -791,25 +844,20 @@ function TopBar({
         <Mark />
         <span className="text-ui font-bold text-fg">GitInt</span>
       </div>
-      <nav aria-label="Pages explored" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
-        {state?.pages.map((p, i) => {
-          const Icon = PAGE_ICONS[p.kind]
-          return (
-            <div key={`${p.id}-${i}`} className="flex shrink-0 items-center gap-1">
-              {i ? <span className="text-fg-subtle/60">›</span> : null}
-              <button
-                type="button"
-                onClick={() => onPage(p)}
-                title={`Show ${p.name}`}
-                className="press flex h-7 items-center gap-1.5 rounded-lg px-2 text-ui font-medium text-fg-muted hover:bg-hover hover:text-fg"
-              >
-                <Icon aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
-                {p.name}
-              </button>
-            </div>
-          )
-        })}
-      </nav>
+      {/* Where the exploration started: one click brings it back into view. */}
+      <div className="flex min-w-0 flex-1 items-center">
+        {start ? (
+          <button
+            type="button"
+            onClick={() => onPage(start)}
+            title={`Show ${start.name}, where this session started`}
+            className="press flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-ui font-medium text-fg-muted hover:bg-hover hover:text-fg"
+          >
+            <StartIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.75} />
+            <span className="truncate">{start.name}</span>
+          </button>
+        ) : null}
+      </div>
       <div className="flex shrink-0 items-center gap-3 text-caption text-fg-subtle">
         {work.length ? (
           <span className="flex items-center gap-1.5 text-fg-muted" role="status">

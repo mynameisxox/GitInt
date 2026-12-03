@@ -31,8 +31,10 @@ type SetNodes = (update: (prev: CardNode[]) => CardNode[]) => void
 
 const LEAVE_MS = 240
 const FX_MS = 1100
-/** A card leaving its grid on its own (explored with Consensus) takes its time. */
-const ESCAPE_MS = 1000
+/** A card leaving its grid on its own (analyzed, or looked up with Consensus): it and
+ * every card making room for it move together, in one stroke. */
+const ESCAPE_MS = 820
+const MOVE_MS = 560
 
 const easeOut = (k: number) => 1 - (1 - k) ** 3
 const easeInOut = (k: number) => (k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2)
@@ -64,15 +66,12 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
     turns: new Map<string, { dir: number; at: number }>(),
     /** Grid each card was last shown in, for the way out. */
     gridOf: new Map<string, string>(),
-    /** Cards gliding out of their grid (explored with Consensus), and which grid. */
-    escaping: new Map<string, string>(),
     /** Cards drawn above the others while they leave their grid, until they land. */
     raised: new Set<string>(),
     /** Cards being dragged, drawn above the others too. */
     top: new Set<string>(),
-    /** What waits for the leaving card to be out: the others rearrange only then. */
-    waiters: [] as (() => void)[],
-    gate: 0 as ReturnType<typeof setTimeout> | 0,
+    /** When the cards now moving will all have landed. */
+    busyUntil: 0,
     raf: 0,
   }).current
 
@@ -109,8 +108,7 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
       }
       if (k >= 1) r.tweens.delete(id)
     }
-    if (r.escaping.size) stretch(pos, size)
-    const landed = [...r.raised].filter((id) => !r.tweens.has(id) && !r.escaping.has(id))
+    const landed = [...r.raised].filter((id) => !r.tweens.has(id))
     for (const id of landed) {
       r.raised.delete(id)
       setFx(id, "lifted", false)
@@ -133,43 +131,10 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
     r.raf = r.tweens.size ? requestAnimationFrame(tick) : 0
   }
 
-  /** The card is out (or gave up): the others may rearrange now. */
-  const openGate = () => {
-    if (r.gate) clearTimeout(r.gate)
-    r.gate = 0
-    const now = performance.now()
-    for (const t of r.tweens.values()) if (t.start === Infinity) t.start = now
-    const waiting = r.waiters
-    r.waiters = []
-    for (const run of waiting) run()
-    if (r.tweens.size && !r.raf) r.raf = requestAnimationFrame(tick)
-  }
-
-  /** Cards leaving their grid on their own: the rest waits until they are clear of it. */
-  const stretch = (pos: Map<string, Point>, size: Map<string, Size>) => {
-    const byId = new Map(nodesRef.current.map((n) => [n.id, n]))
-    for (const [id, frame] of r.escaping) {
-      const c = byId.get(id)
-      const f = byId.get(frame)
-      if (!c || !f) {
-        r.escaping.delete(id)
-        continue
-      }
-      const cp = pos.get(id) ?? c.position
-      const fp = pos.get(frame) ?? f.position
-      const fs = size.get(frame) ?? { width: f.width ?? 0, height: f.height ?? 0 }
-      const card = { ...cp, width: c.measured?.width ?? 320, height: c.measured?.height ?? 120 }
-      // No give in the grid here: the card simply leaves, and the others wait until it is clear.
-      const clear =
-        card.x >= fp.x + fs.width || card.x + card.width <= fp.x || card.y >= fp.y + fs.height || card.y + card.height <= fp.y
-      if (clear || !r.tweens.has(id)) r.escaping.delete(id)
-    }
-    if (!r.escaping.size) openGate()
-  }
-
-  /** `wait`: starts when the card leaving a grid is out. */
-  const tween = (id: string, t: Omit<Tween, "start">, wait = false) => {
-    r.tweens.set(id, { ...t, start: wait ? Infinity : performance.now() })
+  const tween = (id: string, t: Omit<Tween, "start">) => {
+    const start = performance.now()
+    r.tweens.set(id, { ...t, start })
+    r.busyUntil = Math.max(r.busyUntil, start + t.delay + t.dur)
     if (!r.raf) r.raf = requestAnimationFrame(tick)
   }
 
@@ -260,8 +225,9 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
       const born = new Map<string, number>()
       const siblings = new Map<string, number>()
 
-      // Cards out of their grid but still drawn in it: they leave first, on
-      // their own, and everything else waits for them to be out.
+      // Cards out of their grid but still drawn in it. They leave it drawn above
+      // the others, while the grid closes up and the rest makes room, all at once
+      // and at the same pace: nothing moves after the fact.
       const escapes = new Set<string>()
       if (!still)
         for (const [id, to] of targets) {
@@ -270,15 +236,14 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
           if (!node || !was || frameOf.get(id) || !r.placed.has(id) || !current.has(was) || r.held.has(id)) continue
           if (Math.abs(node.position.x - to.x) > 0.5 || Math.abs(node.position.y - to.y) > 0.5) escapes.add(id)
         }
-      const gated = escapes.size > 0
-      if (gated && !r.gate) r.gate = setTimeout(openGate, ESCAPE_MS + 400)
+      const anyEscape = escapes.size > 0
+      const pace = anyEscape ? { dur: ESCAPE_MS, ease: easeInOut } : { dur: MOVE_MS, ease: easeOut }
 
       for (const [id, to] of targets) {
         const node = current.get(id)
         if (!node || r.leaving.has(id)) continue
         const frameSize = frames.get(id)
         const grid = frameOf.get(id)
-        const was = r.gridOf.get(id)
         if (grid) r.gridOf.set(id, grid)
         else r.gridOf.delete(id)
         const escaping = escapes.has(id)
@@ -302,21 +267,15 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
           siblings.set(p ?? "", k + 1)
           // After the parent: its own entrance, or the trip it is making to a new place.
           const after =
-            p === undefined ? 0 : born.has(p) ? born.get(p)! + 140 : escapes.has(p) ? ESCAPE_MS + 80 : r.tweens.has(p) ? 380 : 0
+            p === undefined ? 0 : born.has(p) ? born.get(p)! + 140 : escapes.has(p) ? ESCAPE_MS * 0.8 : r.tweens.has(p) ? pace.dur * 0.6 : 0
           if (grid && !born.has(grid)) {
             // Another page of the same grid, a filter, or the card taking the place of
             // one that left: a plain slide or fade, all at once.
             const dir = turned(grid)
             const kind = dir > 0 ? "slide-next" : dir < 0 ? "slide-prev" : "fade"
+            // When a card leaves, the one taking its place fades in as the grid closes up.
             direct.set(id, to)
-            if (gated) {
-              setFx(id, "waiting", true)
-              r.waiters.push(() => {
-                setFx(id, "waiting", false)
-                enter(id, kind, 0)
-                refresh([id])
-              })
-            } else enter(id, kind, 0)
+            enter(id, kind, anyEscape ? ESCAPE_MS * 0.45 : 0)
             continue
           }
           if (grid || !p || !current.has(p)) {
@@ -327,15 +286,14 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
             enter(id, "pop", d)
             continue
           }
-          // Buds off the parent's edge, at the row it comes from, and travels out.
+          // Buds off the parent's side that faces it, at the row it comes from, and travels out.
           const d = after + Math.min(k * 70, 420)
           const pAt = targets.get(p) ?? current.get(p)!.position
           const pSize = sizes.get(p) ?? frames.get(p) ?? { width: 320, height: 120 }
+          const size = sizes.get(id) ?? { width: 320, height: 120 }
           const handle = treeEdges.find((e) => e.target === id)?.sourceHandle
           const bounds = handle ? flow.getInternalNode(p)?.internals.handleBounds?.source?.find((h) => h.id === handle) : undefined
-          const anchorY = pAt.y + (bounds ? bounds.y + bounds.height / 2 : pSize.height / 2)
-          const h = sizes.get(id)?.height ?? 120
-          const from = { x: pAt.x + pSize.width - 28, y: anchorY - h / 2 }
+          const from = budFrom(pAt, pSize, to, size, bounds ? bounds.y + bounds.height / 2 : null)
           direct.set(id, from)
           born.set(id, d)
           enter(id, "spawn", d)
@@ -350,7 +308,6 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
           if (still) direct.set(id, to)
           else {
             if (escaping) {
-              r.escaping.set(id, was!)
               r.raised.add(id)
               setFx(id, "lifted", true)
             }
@@ -361,12 +318,9 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
                 to,
                 fromSize: resized ? oldSize : undefined,
                 toSize: resized ? frameSize : undefined,
-                // A card leaving its grid takes its time, so the grid can be seen to hold it.
-                dur: escaping ? ESCAPE_MS : 520,
+                ...pace,
                 delay: 0,
-                ease: escaping ? easeInOut : easeOut,
               },
-              gated && !escaping,
             )
           }
         }
@@ -393,7 +347,7 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
       for (const e of treeEdges) {
         if (r.edgeBorn.has(e.id)) continue
         // The link to a card leaving its grid shows once the card has landed.
-        const d = escapes.has(e.target) ? ESCAPE_MS : (born.get(e.target) ?? born.get(e.source))
+        const d = escapes.has(e.target) ? ESCAPE_MS * 0.7 : (born.get(e.target) ?? born.get(e.source))
         r.edgeBorn.set(e.id, { at: d === undefined || first ? 0 : now, delay: d ?? 0 })
       }
       setEdges(
@@ -406,10 +360,9 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
       )
     },
 
-    /** Runs once a card leaving its grid is out, or right away if none is. */
-    afterEscape(run: () => void) {
-      if (r.gate) r.waiters.push(() => setTimeout(run, 250))
-      else run()
+    /** How long until the cards now moving have all landed. */
+    remaining() {
+      return Math.max(0, r.busyUntil - performance.now())
     },
 
     /** A grid turns a page: its cards slide that way rather than pop up. */
@@ -451,4 +404,24 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
       tween(id, { from: { ...n.position }, to, dur: 560, delay: 0, ease: back(1.6) })
     },
   }
+}
+
+/**
+ * Where a new card starts, tucked under its parent: on the side facing its place,
+ * at the row it hangs from if any, so it seems to come out of it.
+ */
+function budFrom(pAt: Point, pSize: Size, to: Point, size: Size, rowY: number | null): Point {
+  const pc = { x: pAt.x + pSize.width / 2, y: pAt.y + pSize.height / 2 }
+  const tc = { x: to.x + size.width / 2, y: to.y + size.height / 2 }
+  const dx = tc.x - pc.x
+  const dy = tc.y - pc.y
+  // Mostly beside the parent: out of its left or right side, at the row's height.
+  if (Math.abs(dx) * pSize.height >= Math.abs(dy) * pSize.width) {
+    const x = dx >= 0 ? pAt.x + pSize.width - 28 : pAt.x + 28 - size.width
+    const y = (rowY !== null ? pAt.y + rowY : pc.y) - size.height / 2
+    return { x, y }
+  }
+  // Mostly above or below: out of its top or bottom.
+  const y = dy >= 0 ? pAt.y + pSize.height - 28 : pAt.y + 28 - size.height
+  return { x: pc.x + (dx / Math.abs(dy)) * (pSize.height / 2) - size.width / 2, y }
 }
