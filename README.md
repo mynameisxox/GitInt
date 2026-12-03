@@ -58,6 +58,8 @@ While GitInt runs, a local page shows everything explored as a graph and follows
 
 <img alt="A Consensus lookup on a username" src="docs/media/consensus.gif" width="820">
 
+The exploration reads left to right, each page's own cards (lists, secrets, contributors) under it; a button at the bottom left switches to **rings** around the first page, where contributors spread along an arc.
+
 Contributors sit in a paged grid you can filter; **pull a card out** and it stays where you drop it.
 
 <img alt="Pulling a contributor out of the grid" src="docs/media/drag.gif" width="560">

@@ -1,8 +1,8 @@
 /**
- * A link that leaves and enters through whichever sides face each other: in the
- * radial arrangement, or for a card placed by hand, one left of its parent
- * still gets a clean curve. A link from an email or username row leaves at that
- * row's height, on the side facing the card it leads to.
+ * A link that leaves and enters through whichever sides face each other, so it
+ * stays a clean curve wherever the card is: under its parent (stacked), around
+ * it (rings), or left of it once placed by hand. A link from an email or
+ * username row leaves at that row's height, on the side facing its card.
  */
 import { BaseEdge, getBezierPath, Position, useInternalNode, type EdgeProps, type InternalNode } from "@xyflow/react"
 

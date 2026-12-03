@@ -92,6 +92,8 @@ function structureOf(view: View | null, arrangement: Arrangement): Structure {
       s.parent.set(g, n.id)
       s.frameOf.set(g, n.id)
       s.depth.set(g, depth + 1)
+      // Rings: a grid's cards stand along an arc, tied to its header by faint links.
+      if (arrangement === "rings") s.edges.push({ id: `${n.id}->${g}`, source: n.id, target: g, type: "float", className: "member" })
     }
     if (parent) {
       s.parent.set(n.id, parent.id)
@@ -100,8 +102,8 @@ function structureOf(view: View | null, arrangement: Arrangement): Structure {
         source: parent.id,
         sourceHandle: n.handle,
         target: n.id,
-        // Radial, links leave through whichever sides face each other.
-        ...(n.free || arrangement === "radial" ? { type: "float" } : {}),
+        // Through whichever sides face each other: a card's own cards sit under it, its pages to its right.
+        type: "float",
         label: n.rel,
         labelBgPadding: [6, 3],
         labelBgBorderRadius: 6,
@@ -131,11 +133,13 @@ function Graph() {
   const [detached, setDetached] = useState<Map<string, Point>>(new Map())
   /** Cards dragged out of a grid, then tidied up by a reset: they stay out, laid out with the rest. */
   const [pulled, setPulled] = useState<Set<string>>(new Set())
-  // Radial (around the first page) or a left-to-right tree: radial unless changed, remembered.
+  // Stacked (left to right, each page's cards under it) or rings around the first page: stacked unless changed, remembered.
   const [arrangement, setArrangement] = useState<Arrangement>(() =>
-    localStorage.getItem("gitint.arrangement") === "tree" ? "tree" : "radial",
+    localStorage.getItem("gitint.arrangement") === "rings" ? "rings" : "stack",
   )
   useEffect(() => localStorage.setItem("gitint.arrangement", arrangement), [arrangement])
+  /** Rings: contributors per page of each grid, as many as its arc holds. */
+  const [pageSizes, setPageSizes] = useState<Map<string, number>>(new Map())
   /** The card under the pointer: its links stand out, faint cross links included. */
   const [hovered, setHovered] = useState<string | null>(null)
   const [version, setVersion] = useState(0)
@@ -171,8 +175,8 @@ function Graph() {
   const flow = useReactFlow()
 
   const view: View | null = useMemo(
-    () => (state ? buildView(state, { pages, filters, pending, analyzing, detached: new Set(detached.keys()), pulled }) : null),
-    [state, pages, filters, pending, analyzing, detached, pulled],
+    () => (state ? buildView(state, { pages, filters, pending, analyzing, detached: new Set(detached.keys()), pulled, pageSizes: arrangement === "rings" ? pageSizes : undefined }) : null),
+    [state, pages, filters, pending, analyzing, detached, pulled, pageSizes, arrangement],
   )
   const structure = useMemo(() => structureOf(view, arrangement), [view, arrangement])
 
@@ -298,6 +302,7 @@ function Graph() {
     return ready && structure.ids.length ? parts.join(",") : null
   }, [nodes, structure, version])
 
+  const sizeSeen = useRef(new Map<string, Set<number>>())
   const lastPages = useRef(0)
   const fitted = useRef(false)
 
@@ -305,7 +310,12 @@ function Graph() {
     if (!signature || !view) return
     const sizes = new Map<string, Size>()
     for (const n of nodes) if (n.measured?.width) sizes.set(n.id, { width: n.measured.width, height: n.measured.height! })
-    const { positions, frames } = layout(view.roots, (id) => sizes.get(id), (id) => detached.get(id), arrangement)
+    const { positions, frames, pageSizes: fit } = layout(view.roots, (id) => sizes.get(id), (id) => detached.get(id), arrangement)
+    // A grid's page as long as its arc: it settles in a step or two, never back and forth.
+    if ([...fit].some(([id, n]) => pageSizes.get(id) !== n && !sizeSeen.current.get(id)?.has(n))) {
+      for (const [id, n] of fit) sizeSeen.current.set(id, new Set([...(sizeSeen.current.get(id) ?? []), n]))
+      setPageSizes(fit)
+    }
 
     // The layout's places plus the moves made by hand, inherited down the tree.
     const targets = new Map<string, Point>()
@@ -404,7 +414,11 @@ function Graph() {
     if (d.followers.size) motion.move(new Map([...d.followers].map(([id, p]) => [id, add(p, delta)])))
     const c = centerOf(node.id, node.position)
     const f = d.frame ? frameRect(d.frame) : null
-    if (d.frame && f) {
+    if (d.frame && arrangement === "rings") {
+      // No outline around an arc: a card is out once pulled well away from its place.
+      const delta = sub(node.position, d.start)
+      d.outside = Math.hypot(delta.x, delta.y) > 160
+    } else if (d.frame && f) {
       // The grid's outline wraps the card on its way out and holds it, until the
       // card is far enough out to break free.
       const n = flow.getNode(node.id)
@@ -432,7 +446,7 @@ function Graph() {
 
     if (d.frame) {
       // Let go while still held: the outline pulls it back into the grid.
-      if (!d.outside) membrane.letGo(d.frame)
+      if (!d.outside && arrangement !== "rings") membrane.letGo(d.frame)
       const repo = structure.parent.get(d.frame)
       const repoAt = repo ? flow.getNode(repo)?.position : undefined
       if (d.outside && repo && repoAt) {
@@ -478,7 +492,7 @@ function Graph() {
 
   const switchArrangement = () => {
     resetLayout()
-    setArrangement((a) => (a === "radial" ? "tree" : "radial"))
+    setArrangement((a) => (a === "stack" ? "rings" : "stack"))
   }
 
   const edges = useMemo(
@@ -543,10 +557,10 @@ function Graph() {
               </ControlButton>
               <ControlButton
                 onClick={switchArrangement}
-                title={arrangement === "radial" ? "Arrange as a left-to-right tree" : "Arrange around the first page"}
-                aria-label={arrangement === "radial" ? "Tree layout" : "Radial layout"}
+                title={arrangement === "stack" ? "Arrange in rings around the first page" : "Arrange left to right"}
+                aria-label={arrangement === "stack" ? "Rings layout" : "Stacked layout"}
               >
-                {arrangement === "radial" ? <Network aria-hidden="true" strokeWidth={1.75} /> : <Orbit aria-hidden="true" strokeWidth={1.75} />}
+                {arrangement === "rings" ? <Network aria-hidden="true" strokeWidth={1.75} /> : <Orbit aria-hidden="true" strokeWidth={1.75} />}
               </ControlButton>
             </Controls>
             <MiniMap
@@ -594,7 +608,7 @@ function frameStart(
   }
   const start = positions.get(pages[0]?.id ?? "") ?? { x: 0, y: 0 }
   const zoom = 0.8
-  if (arrangement === "radial") {
+  if (arrangement === "rings") {
     // The first page in the middle, what hangs from it all around.
     const s = sizes.get(pages[0]?.id ?? "") ?? { width: CARD_WIDTH, height: 240 }
     flow.setCenter(start.x + s.width / 2, start.y + s.height / 2, { zoom: Math.max(fit, 0.55) })

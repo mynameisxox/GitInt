@@ -198,8 +198,10 @@ export interface ViewOptions {
   pending: Set<string>
   /** Contributors dragged out of their repo's grid, left where they were dropped. */
   detached: Set<string>
-  /** Contributors out of their grid since the layout was reset: in the repo's column, tidily. */
+  /** Contributors out of their grid since the layout was reset: laid out with the repo's other cards, tidily. */
   pulled: Set<string>
+  /** Contributors per page of a grid, when the layout decides it (rings: the room on the ring). */
+  pageSizes?: Map<string, number>
   /** Analyses clicked but not reported by GitInt yet, by "account:login" or "repo:owner/name". */
   analyzing: Map<string, { kind: Analysis["kind"]; target: string; parent: string | null }>
 }
@@ -514,7 +516,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
           // Drawn only when it adds something: not back to the page this repo was opened from.
           if (!isAncestor(p.id, main.id)) cross.push({ src: main.id, dst: p.id, rel: "contributor" })
         } else if (opts.detached.has(p.id) && !pageIds.has(p.id) && !explored(c)) {
-          // Once explored it joins the column, where its own results have room.
+          // Once explored it is laid out with the repo's other cards, where its own results have room.
           place(p.id, node, "contributor").free = true
         } else if (pageIds.has(p.id) || explored(c) || opts.pulled.has(p.id)) place(p.id, node, "contributor")
         else loose.push(p)
@@ -523,9 +525,10 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         const frameId = `frame:${main.id}:contributors`
         const query = fold((opts.filters.get(frameId) ?? "").trim())
         const matching = query ? loose.filter((p) => matches(cards.get(p.id), query)) : loose
-        const pages = Math.max(1, Math.ceil(matching.length / PAGE_SIZE))
+        const size = opts.pageSizes?.get(frameId) ?? PAGE_SIZE
+        const pages = Math.max(1, Math.ceil(matching.length / size))
         const at = Math.min(Math.max(0, opts.pages.get(frameId) ?? 0), pages - 1)
-        const shown = matching.slice(at * PAGE_SIZE, (at + 1) * PAGE_SIZE).map((p) => p.id)
+        const shown = matching.slice(at * size, (at + 1) * size).map((p) => p.id)
         cards.set(frameId, {
           kind: "frame",
           id: frameId,

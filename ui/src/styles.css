@@ -402,6 +402,10 @@
 .react-flow__edge.cross:not(.hot) :is(.react-flow__edge-text, .react-flow__edge-textbg) {
   opacity: 0;
 }
+/* Rings: a grid's cards to its header. */
+.react-flow__edge.member .react-flow__edge-path {
+  stroke: color-mix(in oklab, var(--color-ink) 8%, transparent);
+}
 /* The links of the hovered card. */
 .react-flow__edge.hot .react-flow__edge-path {
   stroke: color-mix(in oklab, var(--color-ink) 55%, transparent);
