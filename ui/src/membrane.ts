@@ -154,8 +154,8 @@ function draw(m: Membrane) {
   m.el.setAttribute("d", outline(m.w, m.h, still ? null : m))
   // Stretched, the film catches the light.
   const k = Math.min(1, m.amount / 40)
-  m.el.style.stroke = still ? "" : `oklch(1 0 0 / ${(0.08 + 0.27 * k).toFixed(3)})`
-  m.el.style.fill = still ? "" : `oklch(${(0.158 + 0.012 * k).toFixed(3)} 0 0)`
+  m.el.style.stroke = still ? "" : `color-mix(in oklab, var(--color-ink) ${(8 + 27 * k).toFixed(1)}%, transparent)`
+  m.el.style.fill = still ? "" : `color-mix(in oklab, var(--color-frame), var(--color-ink) ${(1.5 * k).toFixed(2)}%)`
 }
 
 /** A rounded rectangle; pulled out around one point when a card is leaving. */

@@ -17,7 +17,6 @@ from .tools import external
 if TYPE_CHECKING:
     from .config import Config
 
-CONSENSUS_JOBS = 3
 ACCOUNT_JOBS = 3  # user and organization analyses: GitHub API calls only
 REPO_JOBS = 1  # a clone, then TruffleHog and Gitleaks, which use every core already
 MAX_REPOS = 100
@@ -37,6 +36,7 @@ class Page:
 @dataclass
 class Job:
     target: str
+    deep: bool = False
     state: str = "running"  # running, done, failed
     found: int = 0
     error: str = ""
@@ -48,6 +48,7 @@ class Analysis:
     kind: str  # account (user or organization), repo
     target: str
     parent: str | None
+    grep: str | None = None  # a repo's extra regex, as `gitint repo --grep`
     state: str = "running"  # running, done, failed
     error: str = ""
 
@@ -65,8 +66,6 @@ class Session:
     analyses: dict[str, Analysis] = field(default_factory=dict)
     config: "Config | None" = None
     lock: threading.Lock = field(default_factory=threading.Lock)
-    _slots: threading.Semaphore = field(
-        default_factory=lambda: threading.Semaphore(CONSENSUS_JOBS))
     _account_slots: threading.Semaphore = field(
         default_factory=lambda: threading.Semaphore(ACCOUNT_JOBS))
     _repo_slots: threading.Semaphore = field(
@@ -133,7 +132,7 @@ class Session:
                     targets[e.value.lower()] = e.value
         return targets
 
-    def start_consensus(self, target: str) -> Job:
+    def start_consensus(self, target: str, deep: bool = False) -> Job:
         """Look `target` up in the background; raises LookupError or RuntimeError."""
         value = self.pivot_targets().get(target.strip().lower())
         if value is None:
@@ -147,15 +146,17 @@ class Session:
             job = self.jobs.get(key)
             if job and job.state == "running":
                 return job
-            job = self.jobs[key] = Job(value)
+            job = self.jobs[key] = Job(value, deep)
         threading.Thread(target=self._consensus, args=(job, binary), daemon=True).start()
         return job
 
     def _consensus(self, job: Job, binary: str) -> None:
         out_dir = Path(tempfile.mkdtemp(prefix="gitint-web-"))
         try:
-            with self._slots:
-                result = run_consensus_cmd(job.target, binary, out_dir)
+            # Waits for any other Consensus run, terminal ones included.
+            requests = self.config.consensus_requests if self.config else 20
+            result = run_consensus_cmd(job.target, binary, out_dir, requests=requests,
+                                       deep=job.deep)
             with self.lock:
                 record_pivot(self.pivots, result)
                 job.found = len(result.accounts)
@@ -184,7 +185,8 @@ class Session:
                     repos[e.value.lower()] = e.value
         return accounts, repos
 
-    def start_analysis(self, kind: str, target: str, parent: str | None) -> Analysis:
+    def start_analysis(self, kind: str, target: str, parent: str | None,
+                       grep: str | None = None) -> Analysis:
         """Analyze an account or a repo of the session in the background, as the
         terminal would, without its questions; raises LookupError or RuntimeError."""
         if self.config is None:
@@ -196,6 +198,10 @@ class Session:
         value = known.get(target.strip().lower())
         if value is None:
             raise LookupError(f"not a{'n account' if kind == 'account' else ' repo'} of this session")
+        if grep:
+            problem = grep_problem(grep)
+            if problem:
+                raise LookupError(f"invalid grep regex: {problem}")
         pages = {p.name.lower(): p.name for p in list(self.pages)}
         parent = pages.get((parent or "").lower())
         key = f"{kind}:{value.lower()}"
@@ -203,7 +209,8 @@ class Session:
             job = self.analyses.get(key)
             if job and job.state == "running":
                 return job
-            job = self.analyses[key] = Analysis(kind, value, parent)
+            job = self.analyses[key] = Analysis(kind, value, parent,
+                                                grep if kind == "repo" and grep else None)
         threading.Thread(target=self._analyze, args=(job,), daemon=True).start()
         return job
 
@@ -241,7 +248,7 @@ class Session:
         limit, pull requests left out when there are too many, and the secret scan
         only with the tools already installed."""
         from .collect.repo import analyze_repo
-        from .github import GitHubAPI, clone_repo, count_pr_refs, parse_repo_url
+        from .github import GitHubAPI, clone_repo, count_pr_refs, parse_repo_url, remove_clone
         from .scan.secrets import scan_secrets
 
         cfg = self.config
@@ -255,7 +262,7 @@ class Session:
         clone = clone_repo(ref, cfg.cache_dir, light=light,
                            include_pr_refs=count_pr_refs(ref) <= PR_REFS_LIMIT)
         try:
-            analyze_repo(run, ref, clone, api)
+            analyze_repo(run, ref, clone, api, grep_patterns=[job.grep] if job.grep else None)
             th, gl = external.TOOLS["trufflehog"].path(), external.TOOLS["gitleaks"].path()
             if light:
                 run.meta["secrets_skipped"] = "light clone"
@@ -265,8 +272,20 @@ class Session:
                 scan_secrets(run, clone.path, ref.full, th, gl)
                 run.meta["secrets_scanned"] = True
         finally:
-            shutil.rmtree(clone.path, ignore_errors=True)
+            remove_clone(clone.path)
         self.add("repo", ref.full, run, job.parent)
+
+
+def grep_problem(pattern: str) -> str | None:
+    """Why `pattern` can't be used as a grep regex, or None. Python's `re`, as the
+    grep itself."""
+    if len(pattern) > 500:
+        return "too long"
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        return str(exc)
+    return None
 
 
 def page_entity_id(page: Page) -> str:

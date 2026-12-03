@@ -9,18 +9,25 @@
   --color-canvas: oklch(0.145 0 0);
   --color-surface: oklch(0.178 0 0);
   --color-raised: oklch(0.215 0 0);
-  --color-hover: oklch(1 0 0 / 0.06);
-  --color-selected: oklch(1 0 0 / 0.1);
-  --color-line: oklch(1 0 0 / 0.08);
-  --color-line-strong: oklch(1 0 0 / 0.14);
+  /* Lines and tints are the ink (white here, black in the light theme) at low opacity. */
+  --color-ink: oklch(1 0 0);
+  --color-hover: color-mix(in oklab, var(--color-ink) 6%, transparent);
+  --color-selected: color-mix(in oklab, var(--color-ink) 10%, transparent);
+  --color-line: color-mix(in oklab, var(--color-ink) 8%, transparent);
+  --color-line-strong: color-mix(in oklab, var(--color-ink) 14%, transparent);
+  /* A contributor grid's background: a step off the canvas, opaque. */
+  --color-frame: oklch(0.158 0 0);
   --color-fg: oklch(0.94 0 0);
   --color-fg-muted: oklch(0.76 0 0);
   --color-fg-subtle: oklch(0.66 0 0);
   --color-solid: oklch(0.93 0 0);
   --color-solid-hover: oklch(1 0 0);
   --color-on-solid: oklch(0.18 0 0);
+  /* The mark on the Consensus button: the text color here. */
+  --color-consensus: oklch(0.94 0 0);
   --color-danger: oklch(0.7 0.17 25);
   --color-danger-soft: oklch(0.7 0.17 25 / 0.12);
+  --color-success: oklch(0.74 0.15 150);
   --color-scrim: oklch(0 0 0 / 0.5);
   --color-transparent: transparent;
   --color-white: oklch(1 0 0);
@@ -37,10 +44,50 @@
 
   --ease-out-soft: cubic-bezier(0.2, 0, 0, 1);
 
-  --shadow-raised: 0 0 0 1px oklch(1 0 0 / 0.07), 0 1px 0 0 oklch(1 0 0 / 0.04) inset, 0 8px 24px -6px oklch(0 0 0 / 0.6);
-  --shadow-overlay: 0 0 0 1px oklch(1 0 0 / 0.09), 0 24px 64px -12px oklch(0 0 0 / 0.8), 0 4px 12px oklch(0 0 0 / 0.4);
 
   --animate-spin-slow: spin 0.9s linear infinite;
+}
+
+/* Shadows as plain variables, so the light theme can change them (Tailwind
+   writes its shadow-* theme values into its classes). */
+:root {
+  --elev-raised: 0 0 0 1px oklch(1 0 0 / 0.07), 0 1px 0 0 oklch(1 0 0 / 0.04) inset, 0 8px 24px -6px oklch(0 0 0 / 0.6);
+  --elev-overlay: 0 0 0 1px oklch(1 0 0 / 0.09), 0 24px 64px -12px oklch(0 0 0 / 0.8), 0 4px 12px oklch(0 0 0 / 0.4);
+  --elev-lift:
+    0 0 0 1px oklch(1 0 0 / 0.12), 0 1px 0 0 oklch(1 0 0 / 0.06) inset, 0 28px 60px -12px oklch(0 0 0 / 0.85),
+    0 8px 20px oklch(0 0 0 / 0.45);
+}
+
+@utility shadow-raised {
+  box-shadow: var(--elev-raised);
+}
+@utility shadow-overlay {
+  box-shadow: var(--elev-overlay);
+}
+
+/* The light theme: the same ramp, turned over. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-canvas: oklch(0.975 0 0);
+  --color-surface: oklch(0.99 0 0);
+  --color-raised: oklch(1 0 0);
+  --color-ink: oklch(0 0 0);
+  --color-frame: oklch(0.958 0 0);
+  --color-fg: oklch(0.21 0 0);
+  --color-fg-muted: oklch(0.42 0 0);
+  --color-fg-subtle: oklch(0.53 0 0);
+  --color-solid: oklch(0.21 0 0);
+  --color-solid-hover: oklch(0.3 0 0);
+  --color-on-solid: oklch(0.985 0 0);
+  /* Consensus's orange, for its mark on the Consensus button. */
+  --color-consensus: oklch(0.66 0.17 52);
+  --color-danger: oklch(0.56 0.2 25);
+  --color-danger-soft: oklch(0.56 0.2 25 / 0.1);
+  --color-success: oklch(0.58 0.15 150);
+  --color-scrim: oklch(0 0 0 / 0.25);
+  --elev-raised: 0 0 0 1px oklch(0 0 0 / 0.06), 0 2px 8px -4px oklch(0 0 0 / 0.05);
+  --elev-overlay: 0 0 0 1px oklch(0 0 0 / 0.07), 0 10px 28px -12px oklch(0 0 0 / 0.12);
+  --elev-lift: 0 0 0 1px oklch(0 0 0 / 0.08), 0 20px 44px -16px oklch(0 0 0 / 0.18);
 }
 
 @layer base {
@@ -51,6 +98,7 @@
   }
   html {
     color-scheme: dark;
+    transition: background-color 200ms var(--ease-out-soft);
     background: var(--color-canvas);
     color: var(--color-fg);
     font-family: var(--font-sans);
@@ -65,7 +113,7 @@
     line-height: 1.4;
   }
   ::selection {
-    background: oklch(1 0 0 / 0.22);
+    background: color-mix(in oklab, var(--color-ink) 22%, transparent);
   }
   :focus-visible {
     outline: 2px solid var(--color-fg);
@@ -95,10 +143,14 @@
 
 .react-flow {
   --xy-background-color: var(--color-canvas);
-  --xy-edge-stroke: oklch(1 0 0 / 0.2);
+  --xy-edge-stroke: color-mix(in oklab, var(--color-ink) 20%, transparent);
   --xy-edge-stroke-width: 1.25;
   --xy-handle-background-color: transparent;
   --xy-handle-border-color: transparent;
+}
+/* React Flow's own 15px around its panels, which Tailwind's reset removes. */
+.react-flow__panel {
+  margin: 15px;
 }
 .react-flow__pane {
   cursor: default;
@@ -216,11 +268,7 @@
 }
 .react-flow__node.lifted > .card {
   scale: 1.035;
-  box-shadow:
-    0 0 0 1px oklch(1 0 0 / 0.12),
-    0 1px 0 0 oklch(1 0 0 / 0.06) inset,
-    0 28px 60px -12px oklch(0 0 0 / 0.85),
-    0 8px 20px oklch(0 0 0 / 0.45);
+  box-shadow: var(--elev-lift);
 }
 .react-flow__node.dropzone > .frame::after {
   content: "";
@@ -233,7 +281,7 @@
 /* The grid's outline: an SVG path, so it can bulge as a card leaves (membrane.ts). */
 /* Opaque, so links passing behind the grid do not show through it. */
 .frame .membrane path {
-  fill: oklch(0.158 0 0);
+  fill: var(--color-frame);
   stroke: var(--color-line);
   stroke-width: 1;
   transition:
@@ -245,16 +293,16 @@
 }
 @keyframes take {
   30% {
-    stroke: oklch(1 0 0 / 0.3);
-    fill: oklch(0.18 0 0);
+    stroke: color-mix(in oklab, var(--color-ink) 30%, transparent);
+    fill: color-mix(in oklab, var(--color-frame), var(--color-ink) 4%);
   }
 }
 .react-flow__node.dropzone > .frame .membrane path {
-  stroke: oklch(1 0 0 / 0.28);
-  fill: oklch(0.172 0 0);
+  stroke: color-mix(in oklab, var(--color-ink) 28%, transparent);
+  fill: color-mix(in oklab, var(--color-frame), var(--color-ink) 2.5%);
 }
 .react-flow__node.dropzone > .frame::after {
-  border: 1px dashed oklch(1 0 0 / 0.3);
+  border: 1px dashed color-mix(in oklab, var(--color-ink) 30%, transparent);
   inset: 6px;
   border-radius: 13px;
 }
@@ -273,7 +321,7 @@
 }
 /* Placeholder rows while Consensus searches. */
 .scan {
-  background: linear-gradient(90deg, oklch(1 0 0 / 0.04) 30%, oklch(1 0 0 / 0.12) 50%, oklch(1 0 0 / 0.04) 70%) 0 0 / 300% 100%;
+  background: linear-gradient(90deg, color-mix(in oklab, var(--color-ink) 4%, transparent) 30%, color-mix(in oklab, var(--color-ink) 12%, transparent) 50%, color-mix(in oklab, var(--color-ink) 4%, transparent) 70%) 0 0 / 300% 100%;
   animation: scan 1.4s linear infinite;
 }
 @keyframes scan {
@@ -292,7 +340,7 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: 0 0 0 1px oklch(1 0 0 / 0.35);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-ink) 35%, transparent);
   animation: ping 1.6s var(--ease-out-soft) infinite;
 }
 @keyframes ping {
@@ -341,7 +389,7 @@
 }
 .react-flow__edge.cross .react-flow__edge-path {
   stroke-dasharray: 4 5;
-  stroke: oklch(1 0 0 / 0.16);
+  stroke: color-mix(in oklab, var(--color-ink) 16%, transparent);
 }
 .react-flow__edge-textbg {
   fill: var(--color-canvas);
@@ -352,7 +400,7 @@
   font-family: var(--font-sans);
 }
 .react-flow__controls {
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--elev-raised);
   border-radius: 10px;
   overflow: hidden;
   background: var(--color-raised);
@@ -370,7 +418,7 @@
   border-bottom: 0;
 }
 .react-flow__controls-button:hover {
-  background: oklch(0.25 0 0);
+  background: color-mix(in oklab, var(--color-raised), var(--color-ink) 5%);
   color: var(--color-fg);
 }
 .react-flow__controls-button svg {
@@ -380,7 +428,7 @@
   background: var(--color-surface);
   border-radius: 10px;
   overflow: hidden;
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--elev-raised);
 }
 .react-flow__attribution {
   display: none;

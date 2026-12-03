@@ -86,7 +86,7 @@ function Avatar({ src, square, fallback }: { src: string | null; square?: boolea
       alt=""
       loading="lazy"
       onError={() => setBroken(true)}
-      className={`size-9 shrink-0 ${shape} bg-surface object-cover outline outline-1 -outline-offset-1 outline-white/10`}
+      className={`size-9 shrink-0 ${shape} bg-surface object-cover outline outline-1 -outline-offset-1 outline-ink/10`}
     />
   )
 }
@@ -142,8 +142,8 @@ function Header({
 
 function Chip({ children, tone = "default", title }: { children: ReactNode; tone?: "default" | "strong" | "danger"; title?: string }) {
   const tones = {
-    default: "bg-white/[0.06] text-fg-muted",
-    strong: "bg-white/[0.12] text-fg",
+    default: "bg-ink/[0.06] text-fg-muted",
+    strong: "bg-ink/[0.12] text-fg",
     danger: "bg-danger-soft text-danger",
   }
   return (
@@ -210,7 +210,7 @@ function AnalyzeButton({ target, from, work, actions }: { target: Target; from: 
       type="button"
       onClick={() => actions.analyze(target, from)}
       title={failed ? `Analysis failed: ${work.error}` : `Analyze this ${what} with GitInt: its page opens in the graph`}
-      className="press nodrag inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-white/[0.08] px-2 text-caption font-medium text-fg hover:bg-white/[0.14]"
+      className="press nodrag inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-ink/[0.08] px-2 text-caption font-medium text-fg hover:bg-ink/[0.14]"
     >
       {failed ? <RotateCw aria-hidden="true" className="size-3.5" strokeWidth={2} /> : <ScanSearch aria-hidden="true" className="size-3.5" strokeWidth={2} />}
       {failed ? "Retry" : "Analyze"}
@@ -257,10 +257,11 @@ function ConsensusButton({ ident, actions }: { ident: Ident; actions: CardAction
       className={`press nodrag inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-caption font-medium disabled:opacity-40 ${
         done || failed
           ? "text-fg-subtle hover:bg-hover hover:text-fg"
-          : "bg-solid text-on-solid shadow-[0_1px_0_0_oklch(1_0_0/0.4)_inset] hover:bg-solid-hover"
+          : "bg-ink/[0.08] text-fg hover:bg-ink/[0.14]"
       }`}
     >
-      <Icon aria-hidden="true" className="size-3.5" strokeWidth={2} />
+      {/* Consensus's mark: in the text color, orange in the light theme. */}
+      <Icon aria-hidden="true" className={`size-3.5 ${done || failed ? "" : "text-consensus"}`} strokeWidth={2} />
       {label}
     </button>
   )
@@ -362,7 +363,7 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
                 href={`https://github.com/${o}`}
                 target="_blank"
                 rel="noreferrer noopener"
-                className="press nodrag inline-flex h-5 items-center rounded-md bg-white/[0.06] px-1.5 text-caption font-medium text-fg-muted hover:bg-white/[0.12] hover:text-fg"
+                className="press nodrag inline-flex h-5 items-center rounded-md bg-ink/[0.06] px-1.5 text-caption font-medium text-fg-muted hover:bg-ink/[0.12] hover:text-fg"
               >
                 {o}
               </a>
@@ -494,12 +495,12 @@ function List({ card, actions }: { card: ListCard; actions: CardActions }) {
               aria-pressed={picked === i.key}
               onClick={() => pick(i.key)}
               title={i.opened ? `${i.label} — analyzed in this session` : i.label}
-              className={`press nodrag inline-flex h-6 max-w-full items-center gap-1.5 rounded-full py-0.5 pr-2 pl-0.5 text-caption font-medium hover:bg-white/[0.12] ${
+              className={`press nodrag inline-flex h-6 max-w-full items-center gap-1.5 rounded-full py-0.5 pr-2 pl-0.5 text-caption font-medium hover:bg-ink/[0.12] ${
                 picked === i.key
-                  ? "bg-white/[0.16] text-fg ring-1 ring-fg/40"
+                  ? "bg-ink/[0.16] text-fg ring-1 ring-fg/40"
                   : i.opened
-                    ? "bg-white/[0.12] text-fg"
-                    : "bg-white/[0.05] text-fg-muted"
+                    ? "bg-ink/[0.12] text-fg"
+                    : "bg-ink/[0.05] text-fg-muted"
               }`}
             >
               {i.avatar ? <img src={i.avatar} alt="" loading="lazy" className="size-5 rounded-full bg-surface" /> : null}
@@ -545,7 +546,7 @@ function RepoRow({ item, from, actions }: { item: ListItem; from: string; action
           <button
             type="button"
             onClick={() => actions.focus([`repo:${low}`])}
-            className="press nodrag inline-flex h-6 items-center rounded-md px-2 text-caption font-medium text-fg-muted hover:bg-white/[0.08] hover:text-fg"
+            className="press nodrag inline-flex h-6 items-center rounded-md px-2 text-caption font-medium text-fg-muted hover:bg-ink/[0.08] hover:text-fg"
           >
             Show card
           </button>
@@ -664,7 +665,7 @@ function Frame({ card, actions, width, height }: { card: FrameCard; actions: Car
         <span className="font-semibold text-fg">{card.title}</span>
         <span className="tabular text-fg-subtle">{filtered ? `${fmt(card.matches)} of ${fmt(card.total)}` : fmt(card.total)}</span>
         {card.total > 6 ? (
-          <label className="nodrag ml-auto flex h-7 w-48 items-center gap-1.5 rounded-lg bg-white/[0.05] px-2 text-fg-subtle focus-within:bg-white/[0.08] focus-within:text-fg-muted">
+          <label className="nodrag ml-auto flex h-7 w-48 items-center gap-1.5 rounded-lg bg-ink/[0.05] px-2 text-fg-subtle focus-within:bg-ink/[0.08] focus-within:text-fg-muted">
             <Search aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={2} />
             <input
               type="text"
@@ -732,10 +733,11 @@ function Consensus({ card }: { card: ConsensusCard }) {
   const profiles = i.accounts.filter((a) => a.profile)
   const bare = i.accounts.filter((a) => !a.profile)
   const failed = !i.running && i.job?.state === "failed"
+  const deep = i.job?.deep ? " deep, about 6 min" : ""
   const sub = i.running
     ? i.accounts.length
-      ? "Searching again…"
-      : "Searching…"
+      ? `Searching again${deep ? ` (${deep.trim()})` : ""}…`
+      : `Searching${deep ? ` (${deep.trim()})` : ""}…`
     : failed
       ? "Consensus failed"
       : i.accounts.length
@@ -772,7 +774,7 @@ function Consensus({ card }: { card: ConsensusCard }) {
                 rel="noreferrer noopener"
                 style={{ animationDelay: `${Math.min(n, 20) * 25}ms` }}
                 title={`${a.url} — account confirmed, no public profile page`}
-                className="rise press nodrag inline-flex h-5 items-center rounded-md bg-white/[0.05] px-1.5 text-caption font-medium text-fg-muted hover:bg-white/[0.12] hover:text-fg"
+                className="rise press nodrag inline-flex h-5 items-center rounded-md bg-ink/[0.05] px-1.5 text-caption font-medium text-fg-muted hover:bg-ink/[0.12] hover:text-fg"
               >
                 {a.site}
               </a>
@@ -817,7 +819,7 @@ function Scanning() {
   return (
     <div aria-hidden="true" className="space-y-2 border-t border-line px-3.5 py-3">
       {[72, 54, 64].map((w, n) => (
-        <div key={n} className="scan h-3 rounded-md bg-white/[0.05]" style={{ width: `${w}%`, animationDelay: `${n * 120}ms` }} />
+        <div key={n} className="scan h-3 rounded-md bg-ink/[0.05]" style={{ width: `${w}%`, animationDelay: `${n * 120}ms` }} />
       ))}
     </div>
   )

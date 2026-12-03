@@ -17,9 +17,9 @@ from .collect.repo import analyze_repo
 from .collect.org import analyze_org
 from .collect.user import analyze_user
 from .config import Config
-from .github import GitHubAPI, clone_repo, count_pr_refs, parse_repo_url, parse_user
+from .github import GitHubAPI, clone_repo, count_pr_refs, parse_repo_url, parse_user, remove_clone
 from .models import EntityType, Run, entity_id
-from .pivot.consensus import record_pivot, run_consensus_cmd
+from .pivot.consensus import FAST_AT_ONCE, record_pivot, run_consensus_cmd
 from .scan.secrets import group_findings, scan_secrets
 from .session import SESSION
 from .tools import external
@@ -46,6 +46,10 @@ class _Group(TyperGroup):
 
     def format_help(self, ctx, formatter):
         console.print(f"\n [bold]{DESCRIPTION}[/]")
+        clean = self.commands.get("clean")
+        if clean is not None:
+            # What `clean` would free, measured now.
+            clean.short_help = f"{CLEAN_HELP} (currently {_cache_usage(Config.load().cache_dir / 'repos')})"
         super().format_help(ctx, formatter)
 
 
@@ -91,7 +95,6 @@ def _api(cfg: Config) -> GitHubAPI:
     return GitHubAPI(cfg.github_token)
 
 
-DEFAULT_JOBS = 3
 PR_PROMPT_LIMIT = 1000
 
 
@@ -169,13 +172,6 @@ def repo(
     committed: names, emails, GitHub logins, commit timezones and co-authors. Then
     scans the whole history for secrets with trufflehog and gitleaks, plus your own
     --grep patterns. Each finding links to its source on GitHub.
-
-    Then a menu lets you run Consensus on the emails and usernames found, or run
-    the user analysis on one of the contributors or on the owner. Ctrl+C quits. The clone is
-    deleted unless --keep-cache.
-
-    While GitInt runs, a local web page shows everything explored as a graph
-    (its link is at the top of every page); --no-ui turns it off.
     """
     try:
         ref = parse_repo_url(url)
@@ -266,7 +262,7 @@ def _collect_repo(cfg: Config, api: GitHubAPI, ref, *, full: bool, light: bool,
                 run.meta["secrets_skipped"] = "TruffleHog and Gitleaks unavailable"
     finally:
         if not keep_cache:
-            shutil.rmtree(clone.path, ignore_errors=True)
+            remove_clone(clone.path)
     return run
 
 
@@ -281,11 +277,6 @@ def user(
     the emails found in their GPG keys and in the commits of their own repos, their
     SSH keys, organizations, followers and following (first 50 each) and repos
     (latest 25 shown).
-
-    Then a menu lets you list all their followers, following or repos, analyze one
-    of those accounts or one of their organizations, run the full repo analysis on
-    one of their repos, scan their repos for secrets, or run Consensus on their
-    emails and username. Ctrl+C quits. On an organization, this runs `gitint org`.
     """
     try:
         login = parse_user(login)
@@ -336,10 +327,6 @@ def org(
     """Collects the organization's public profile (name, description, location,
     blog, email, creation date), its public members (first 50 shown) and its repos
     (latest 25 shown).
-
-    Then a menu lets you list all members or repos, run the user analysis on one
-    of the members, the full repo analysis on one of the repos, scan their repos
-    for secrets, or run Consensus on its email and handle. Ctrl+C quits.
     """
     try:
         login = parse_user(login)
@@ -372,7 +359,21 @@ def _org_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
     return True
 
 
-@app.command(cls=_Command, short_help="Delete all cloned repositories from the cache.")
+CLEAN_HELP = "Delete all cloned repositories from the cache"
+
+
+def _cache_size(repos: Path) -> int:
+    return sum(f.stat().st_size for f in repos.rglob("*") if f.is_file()) if repos.exists() else 0
+
+
+def _cache_usage(repos: Path) -> str:
+    size = _cache_size(repos)
+    if not size:
+        return "empty"
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{max(1, round(size / 1e6))} MB"
+
+
+@app.command(cls=_Command, short_help=CLEAN_HELP + ".")
 def clean(
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
 ):
@@ -380,10 +381,11 @@ def clean(
     --keep-cache, or left behind by an interrupted run.
     """
     repos = Config.load().cache_dir / "repos"
-    if not repos.exists():
+    if not _cache_size(repos):
+        shutil.rmtree(repos, ignore_errors=True)  # empty folders at most
         console.print("Nothing to clean.")
         return
-    size_mb = sum(f.stat().st_size for f in repos.rglob("*") if f.is_file()) / 1e6
+    size_mb = _cache_size(repos) / 1e6
     if not yes and not typer.confirm(
             f"Delete all cloned repos in {repos} (~{size_mb:.0f} MB)?", default=True):
         return
@@ -391,19 +393,23 @@ def clean(
     console.print(f"[green]Removed[/] {repos} (~{size_mb:.0f} MB freed)")
 
 
-def _ask_jobs(count: int) -> int | None:
+def _ask_depth(count: int) -> bool | None:
+    """Fast or deep search; None if the question was dismissed."""
     import questionary
 
-    limit = min(count, 20)
-    answer = _ask(questionary.text,
-        f"How many searches at once? (1-{limit}, Enter = {min(DEFAULT_JOBS, limit)})",
-        default="",
-        validate=lambda v: v == "" or (v.isdigit() and 1 <= int(v) <= limit)
-        or f"Enter a number between 1 and {limit}")
-    return int(answer) if answer else min(DEFAULT_JOBS, limit)
+    each = " per target" if count > 1 else ""
+    try:
+        return _ask(questionary.select, "How deep should Consensus search?", choices=[
+            questionary.Choice(f"Fast — about 20 s{each}: the 300 most common sites "
+                               "(GitHub, Instagram, Telegram, Snapchat…)", False),
+            questionary.Choice(f"Deep — about 6 min{each}: every check Consensus has, "
+                               "~9,400 sites and modules; finds more, one target at a time", True),
+        ])
+    except KeyboardInterrupt:
+        return None
 
 
-def _run_pivots(cfg: Config, run: Run, targets: list[str], live: bool, jobs: int = 1) -> None:
+def _run_pivots(cfg: Config, run: Run, targets: list[str], live: bool, deep: bool) -> None:
     binary = _ensure("consensus", cfg)
     if not binary:
         return
@@ -418,16 +424,21 @@ def _run_pivots(cfg: Config, run: Run, targets: list[str], live: bool, jobs: int
     plural = "s" if len(targets) != 1 else ""
     try:
         with _busy(f"Consensus on {len(targets)} target{plural}"):
-            if live or len(targets) == 1 or jobs <= 1:
+            def search(t: str):
+                return run_consensus_cmd(t, binary, out_dir, live=live,
+                                         requests=cfg.consensus_requests, deep=deep)
+
+            # Deep searches (and live output) one at a time; fast ones side by
+            # side, as many as FAST_AT_ONCE (see pivot/consensus.py).
+            if deep or live or len(targets) == 1:
                 for i, t in enumerate(targets, 1):
                     console.print(f"[cyan]Consensus[/] {t}…")
-                    done(run_consensus_cmd(t, binary, out_dir, live=live), i)
+                    done(search(t), i)
             else:
                 from concurrent.futures import ThreadPoolExecutor, as_completed
                 console.print(f"[cyan]Consensus[/] on {len(targets)} targets…")
-                with ThreadPoolExecutor(max_workers=jobs) as pool:
-                    futures = [pool.submit(run_consensus_cmd, t, binary, out_dir)
-                               for t in targets]
+                with ThreadPoolExecutor(max_workers=FAST_AT_ONCE) as pool:
+                    futures = [pool.submit(search, t) for t in targets]
                     for i, future in enumerate(as_completed(futures), 1):
                         done(future.result(), i)
     finally:
@@ -472,8 +483,6 @@ def _print_accounts(run: Run, targets: list[str]) -> None:
                       Text(acc["url"], style=Style(link=acc["url"], color="cyan")))
         previous = target
     console.print(table)
-    console.print("[dim]account: the site confirms an account but has no public profile "
-                  "page, so the link is the site itself.[/]")
 
 
 def _is_profile_url(url: str) -> bool:
@@ -504,9 +513,11 @@ def _offer_pivots(cfg: Config, run: Run, live: bool) -> None:
     targets = _select_targets(run)
     if not targets:
         return
+    deep = _ask_depth(len(targets))
+    if deep is None:
+        return
     try:
-        jobs = 1 if live or len(targets) == 1 else _ask_jobs(len(targets))
-        _run_pivots(cfg, run, targets, live=live, jobs=jobs)
+        _run_pivots(cfg, run, targets, live=live, deep=deep)
     except KeyboardInterrupt:
         console.print("\n[yellow]Stopped.[/]")
 
@@ -888,7 +899,7 @@ def _scan_repos(cfg: Config, run: Run, repos: list) -> bool:
                         found = scan_secrets(run, clone.path, ref.full, th, gl, on_step=lambda m:
                                              status.update(f"[cyan]{tag} — {m}[/]"))
                     finally:
-                        shutil.rmtree(clone.path, ignore_errors=True)
+                        remove_clone(clone.path)
                 done = i
                 console.print(f"  {tag}: {found} finding{'s' if found != 1 else ''}")
     except KeyboardInterrupt:

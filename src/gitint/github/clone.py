@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,16 +56,30 @@ def clone_repo(ref: RepoRef, cache_dir: Path, light: bool = False,
     if light:
         args += ["--filter=blob:none"]
     args += [ref.clone_url, str(dest)]
-    proc = _git(args)
-    if proc.returncode != 0:
-        raise RuntimeError(f"git clone failed: {proc.stderr.strip()}")
-
-    if include_pr_refs:
-        if on_step:
-            on_step("downloading pull requests")
-        _git(["fetch", "--quiet", "origin",
-              "+refs/pull/*/head:refs/pull/*"], cwd=dest)
+    try:
+        proc = _git(args)
+        if proc.returncode != 0:
+            raise RuntimeError(f"git clone failed: {proc.stderr.strip()}")
+        if include_pr_refs:
+            if on_step:
+                on_step("downloading pull requests")
+            _git(["fetch", "--quiet", "origin",
+                  "+refs/pull/*/head:refs/pull/*"], cwd=dest)
+    except BaseException:
+        # Interrupted (Ctrl+C) or failed: leave nothing half-downloaded behind.
+        remove_clone(dest)
+        raise
     return CloneResult(path=dest, light=light, cached=False)
+
+
+def remove_clone(path: Path) -> None:
+    """Delete a clone, and its owner's folder once empty, so the cache is left clean."""
+    shutil.rmtree(path, ignore_errors=True)
+    for parent in (path.parent, path.parent.parent):  # repos/<owner>, then repos
+        try:
+            parent.rmdir()
+        except OSError:  # not empty, or already gone
+            break
 
 
 def iter_commits(repo_path: Path) -> list[dict]:

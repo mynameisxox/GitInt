@@ -1,8 +1,30 @@
-# GitInt
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/wordmark-dark.png">
+    <img alt="GitInt" src="docs/media/wordmark-light.png" width="360">
+  </picture>
+</p>
 
-GitInt is an open-source GitHub OSINT tool designed to uncover valuable intelligence hidden within repositories. It maps a repo's contributors — their emails, keys and repos — finds secrets leaked in commit history, and pivots with external OSINT tools.
+<p align="center">by <a href="https://github.com/mynameisxox">Xox</a></p>
 
-Built for security researchers and OSINT investigators. **Only use it on targets you are authorized to investigate.**
+<p align="center">
+  GitHub OSINT from the terminal: map a repo's contributors (their emails, keys and accounts),<br>
+  find secrets leaked anywhere in its history, and pivot with external OSINT tools,<br>
+  while a live graph of everything you explore builds up in your browser.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/graph-dark.png">
+    <img alt="The graph view: an account, what Consensus found for its username, its repo and the repo's contributors" src="docs/media/graph-light.png">
+  </picture>
+</p>
+
+<p align="center">
+  <img alt="gitint user octocat in the terminal: profile, emails, keys, followers, repos, and the menu to pivot from" src="docs/media/cli.png" width="820">
+</p>
+
+> Built for security researchers and OSINT investigators. **Only use it on targets you are authorized to investigate.**
 
 ## Install
 
@@ -12,112 +34,65 @@ Requires Python 3.11+ and git.
 pipx install git+https://github.com/mynameisxox/GitInt.git
 ```
 
-A GitHub token is optional but recommended: without one, GitHub allows 60 requests per hour. GitInt uses `GITHUB_TOKEN` if set, otherwise your `gh` login (`gh auth login`).
-
-## What it does
-
-Everything starts from a repo or a user, and anything GitInt finds can become the start of the next lookup — there is no global depth, you choose what to pivot on.
-
-- `gitint repo <url>` — contributors from the full commit history, across all branches, tags and pull requests: names, emails, GitHub logins, commit timezones and co-authors. Plus secrets leaked anywhere in that history.
-- `gitint user <login>` — profile, emails (public, GPG keys, and the commits of their own repos), SSH keys, organizations, followers and following, and repos.
-- `gitint org <org>` — an organization's profile, public members and repos. `gitint user` on an organization runs this too.
-
-Results are shown in the terminal and, while GitInt runs, as a graph in your browser (see [Graph view](#graph-view)). Nothing is kept once GitInt exits.
+A GitHub token is optional but recommended (60 requests per hour without one): GitInt uses `GITHUB_TOKEN` if set, otherwise your `gh` login.
 
 ## Usage
 
 ```sh
-gitint repo https://github.com/owner/repo
-gitint user https://github.com/some-login
-gitint org https://github.com/some-org
+gitint repo owner/repo     # contributors from every branch, tag and pull request, and leaked secrets
+gitint user some-login     # profile, emails (public, GPG keys, commits), SSH keys, orgs, followers, repos
+gitint org some-org        # profile, public members and repos
 ```
 
-Every command has its own help: `gitint -h repo`, `gitint -h user`, `gitint -h org`, `gitint -h clean`.
+Any github.com link works too. Each run ends with a menu to pivot: analyze a contributor or the owner, a follower, a member or a repo, scan a user's repos for secrets, or look up emails and usernames with [Consensus](https://github.com/OSINT-Experts-Society/Consensus-OSINT), in **fast** (300 sites, ~20 s) or **deep** mode (~9,400 checks, ~6 min). `Ctrl+C` goes back one level, then quits. `gitint -h <command>` lists every option.
 
-Any github.com link works (a file, an issue, a profile tab…), as do `owner/repo`, `login` and `@login`.
+## Graph view
 
-### Pivoting
+While GitInt runs, a local page shows everything explored as a graph and follows you from page to page. Its link is printed at the top of every page and menu; Cmd/Ctrl+click it.
 
-Each run ends with a menu. Pick an action, and the menu comes back afterwards; when you return from another page (a contributor, a repo…), that page is shown again first.
+**Analyze** an account or a repo straight from the graph: its page grows out of the card it came from.
 
-After `repo`:
+<img alt="Analyzing a repo from a user's list" src="docs/media/analyze.gif" width="820">
 
-- analyze one of the contributors (as with `user`) — the repo's owner is in the same list, organization included;
-- run [Consensus](https://github.com/OSINT-Experts-Society/Consensus-OSINT) on the emails and usernames found — pick them from a checklist (`space` selects, `a` all, `i` invert, `enter` runs); GitInt asks how many to run at once (3 by default).
+**Consensus** on an email or username: what it finds gets a card of its own.
 
-After `user` or `org`:
+<img alt="A Consensus lookup on a username" src="docs/media/consensus.gif" width="820">
 
-- list all their followers or following, or an organization's public members, 100 per page (the profile shows the first 50), and analyze one of those accounts — pick it from the list, or type to filter;
-- analyze one of a user's organizations;
-- list all their repos (the profile shows the latest 25), run the full repo analysis on one of them, or scan their own repos for secrets (cloned one by one, latest pushed first; you choose how many);
-- run Consensus on their emails and username.
+Contributors sit in a paged grid you can filter; **pull a card out** and it stays where you drop it.
 
-Consensus comes last among the actions, then *Go back* / *Quit*. When there is only one thing to do and no page to go back to, it opens directly. `Ctrl+C` goes back one level, then quits.
+<img alt="Pulling a contributor out of the grid" src="docs/media/drag.gif" width="560">
 
-### Graph view
+Also: a *Secrets* section on every repo card, a grep regex and the Consensus depth in *Search tools* (bottom right), a light theme (top right). The page only listens on `127.0.0.1`, needs the key in the printed link, and stops with GitInt; `--no-ui` turns it off.
 
-Each run also serves a local web page that shows everything explored so far as a graph, and updates live while you go from page to page in the terminal. GitInt never opens your browser: its link is printed at the top of every page and of every menu, Cmd/Ctrl+click it.
+<details>
+<summary><b>Options</b></summary>
 
-- every GitHub account is a card: profile, commit stats and timezone for a contributor, organizations, keys;
-- each email and username sits in its card with a **Consensus** button; what Consensus finds becomes a card of its own, linked from that row;
-- **Analyze** runs GitInt's own analysis from the graph: on a contributor's card, or on a follower, member or repo picked in a list. It runs in the background, as `gitint user`/`org`/`repo` would (a light clone without secret scan for a repo over the size limit; the secret scan only with the tools already installed), up to 3 accounts and 1 repo at a time (the others wait their turn); the new page hangs from the one it was started from;
-- a repo's contributors are a grid, 12 per page, with a filter on names, logins and emails; a contributor you explore (Consensus or Analyze) leaves the grid for the trail; followers, following, members and repos are lists; every repo card has a *Secrets* section (what was found, *None found*, or *Not scanned* and why), and leaked secrets are listed in a card of their own;
-- each page you open hangs from the one you opened it from, so the graph reads as the trail of your exploration; the bar at the top jumps to any of them;
-- cards can be moved, and take what hangs from them along; a contributor dragged out of its grid stays where you drop it (drop it back on the grid to put it back); the last button at the bottom left puts every card back in place.
-
-The page only listens on `127.0.0.1` and needs the key in the printed link. Quitting GitInt stops it. `--no-ui` turns it off.
-
-### `repo` options
-
-| Option | Effect |
+| `repo` | |
 |---|---|
 | `--no-secrets` | skip secret scanning (much faster) |
-| `--verify` | check whether found keys are still live (see below) |
-| `--grep 'regex'` | also search the repo for your own pattern (repeatable) |
-| `--full` / `--light` | full history, or metadata only (no file contents, no secret scan) |
-| `--keep-cache` | keep the cloned repo after the run |
-| `--live` | show Consensus output live, one target at a time |
-| `--no-ui` | don't serve the graph view |
+| `--verify` | check whether found keys are still live: this sends them to their provider, so only within an authorized engagement |
+| `--grep 'regex'` | also search the history for your own pattern (repeatable) |
+| `--full` / `--light` | full history, or metadata only (no file contents, no secret scan); repos over 500 MB ask |
+| `--keep-cache` | keep the clone after the run (`gitint clean` deletes them) |
 
-Repos over 500 MB ask whether to do a full or a light clone, unless you pass `--full` or `--light`.
-
-Clones are deleted when the run ends. With `--keep-cache` they stay in `~/.cache/gitint/repos`; `gitint clean` deletes them.
-
-### `user` and `org` options
-
-| Option | Effect |
+| `user`, `org` | |
 |---|---|
 | `--max-repos N` | how many of their repos to list (default 100) |
-| `--live` | show Consensus output live, one target at a time |
-| `--no-ui` | don't serve the graph view |
 
-### Secret scanning
+All commands: `--live` shows Consensus output live; `--no-ui` doesn't serve the graph view.
 
-Secrets are detected with [trufflehog](https://github.com/trufflesecurity/trufflehog) and [gitleaks](https://github.com/gitleaks/gitleaks). Pass `--verify` to check whether a found key is still live.
+`~/.config/gitint/config.toml`: `large_repo_mb` (500), `cache_dir`, and `consensus_requests` (20): Consensus requests at a time. Higher makes most home DNS resolvers give up, and checks then fail silently.
 
-Findings are grouped: one row per distinct key, whichever of trufflehog, gitleaks or `--grep` found it and wherever it appears (same key, or the exact same line). The table shows the start of the key — the type for private keys, the masked form for URLs with credentials — and links to its source on GitHub.
-
-> `--verify` sends each key to its provider to test it. Only do this within an authorized engagement — testing credentials that are not yours may be unlawful.
+</details>
 
 ## External tools
 
-GitInt calls trufflehog, gitleaks and Consensus as subprocesses, using your own install if one is on your `PATH`. Otherwise it offers to install them itself, without any package manager, on macOS, Linux and Windows:
-
-- trufflehog and gitleaks: the latest official release binary, checksum verified;
-- Consensus: its pip package, in its own Python environment.
-
-They go to `~/.local/share/gitint/tools` (override with `GITINT_TOOLS_DIR`). Nothing is bundled or redistributed.
+Secrets are found with [TruffleHog](https://github.com/trufflesecurity/trufflehog) and [Gitleaks](https://github.com/gitleaks/gitleaks), grouped by key whichever found it, each linked to its source. Pivots use [Consensus](https://github.com/OSINT-Experts-Society/Consensus-OSINT). GitInt uses your own installs if they are on your `PATH`, otherwise offers to install them in `~/.local/share/gitint/tools` (official release binaries, checksum verified; Consensus in its own Python environment). Nothing is bundled.
 
 ## Development
 
-The graph view is a React app in `ui/`. Its build is committed to `src/gitint/web/static`, so installing GitInt needs no Node. After changing `ui/`:
-
-```sh
-cd ui && npm install && npm run build
-```
-
-`npm run dev` serves it with hot reload against a running GitInt (`GITINT_PORT=7878 npm run dev`, then open the dev URL with the key from GitInt's link after `#`).
+The graph view is a React app in `ui/`; its build is committed to `src/gitint/web/static`, so installing GitInt needs no Node. After changing `ui/`: `cd ui && npm install && npm run build`. `GITINT_PORT=7878 npm run dev` serves it with hot reload against a running GitInt.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

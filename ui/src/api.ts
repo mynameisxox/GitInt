@@ -36,6 +36,7 @@ export interface Page {
 
 export interface Job {
   target: string
+  deep: boolean
   state: "running" | "done" | "failed"
   found: number
   error: string
@@ -93,24 +94,42 @@ export async function fetchState(): Promise<SessionState | null> {
 
 export class AuthError extends Error {}
 
-export async function startConsensus(target: string): Promise<Job> {
+/** Fast: the 300 most common sites, about 20 s. Deep: every check, about 6 minutes. */
+export type SearchDepth = "fast" | "deep"
+
+export async function startConsensus(target: string, mode: SearchDepth): Promise<Job> {
   const res = await fetch("/api/consensus", {
     method: "POST",
     headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
-    body: JSON.stringify({ target }),
+    body: JSON.stringify({ target, mode }),
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error ?? `GitInt answered ${res.status}`)
   return data
 }
 
-export async function startAnalysis(kind: Analysis["kind"], target: string, parent: string | null): Promise<Analysis> {
+export async function startAnalysis(
+  kind: Analysis["kind"],
+  target: string,
+  parent: string | null,
+  grep: string | null = null,
+): Promise<Analysis> {
   const res = await fetch("/api/analyze", {
     method: "POST",
     headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
-    body: JSON.stringify({ kind, target, parent }),
+    body: JSON.stringify({ kind, target, parent, grep }),
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error ?? `GitInt answered ${res.status}`)
   return data
+}
+
+/** Whether GitInt can use `pattern` as a grep regex (Python's re, as the grep itself). */
+export async function checkGrep(pattern: string): Promise<{ ok: boolean; error: string }> {
+  const res = await fetch("/api/grep", {
+    method: "POST",
+    headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify({ pattern }),
+  })
+  return res.ok ? res.json() : { ok: false, error: `GitInt answered ${res.status}` }
 }

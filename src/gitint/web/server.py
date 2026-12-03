@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from ..models import EntityType
-from ..session import Session, page_entity_id
+from ..session import Session, grep_problem, page_entity_id
 from ..tools import external
 
 STATIC = Path(__file__).parent / "static"
@@ -121,7 +121,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.FORBIDDEN, b"bad host", "text/plain")
         if not self._token_ok():
             return self._json(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
-        if self.path not in ("/api/consensus", "/api/analyze"):
+        if self.path not in ("/api/consensus", "/api/analyze", "/api/grep"):
             return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         try:
             length = min(int(self.headers.get("Content-Length") or 0), 4096)
@@ -129,12 +129,17 @@ class _Handler(BaseHTTPRequestHandler):
             target = str(body.get("target") or "")
             kind = str(body.get("kind") or "")
             parent = str(body.get("parent") or "") or None
+            deep = body.get("mode") == "deep"
+            grep = str(body.get("grep") or "") or None
         except (ValueError, AttributeError):
             return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
         session = self.server.session
+        if self.path == "/api/grep":  # is this regex usable? nothing runs
+            problem = grep_problem(str(body.get("pattern") or ""))
+            return self._json(HTTPStatus.OK, {"ok": problem is None, "error": problem or ""})
         try:
-            job = (session.start_consensus(target) if self.path == "/api/consensus"
-                   else session.start_analysis(kind, target, parent))
+            job = (session.start_consensus(target, deep) if self.path == "/api/consensus"
+                   else session.start_analysis(kind, target, parent, grep))
         except LookupError as exc:
             return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except RuntimeError as exc:

@@ -11,8 +11,19 @@ import {
   type Edge,
   type OnNodeDrag,
 } from "@xyflow/react"
-import { BookMarked, Building2, ChevronUp, LayoutDashboard, LoaderCircle, Unplug, UserRound } from "lucide-react"
-import { AuthError, fetchState, startAnalysis, startConsensus, token, type Analysis, type Page, type SessionState } from "./api"
+import { BookMarked, Building2, ChevronUp, CircleAlert, Info, LayoutDashboard, LoaderCircle, Moon, Regex, Sun, Unplug, UserRound } from "lucide-react"
+import {
+  AuthError,
+  checkGrep,
+  fetchState,
+  startAnalysis,
+  startConsensus,
+  token,
+  type Analysis,
+  type Page,
+  type SearchDepth,
+  type SessionState,
+} from "./api"
 import { buildView, fmt, type TreeNode, type View } from "./model"
 import { CARD_WIDTH, layout, type Point, type Size } from "./layout"
 import { CardView, type CardActions, type CardNode } from "./cards"
@@ -119,6 +130,34 @@ function Graph() {
   const [detached, setDetached] = useState<Map<string, Point>>(new Map())
   const [version, setVersion] = useState(0)
   const [toast, setToast] = useState<string | null>(null)
+  // How deep Consensus searches from this page: fast unless changed, remembered.
+  const [depth, setDepth] = useState<SearchDepth>(() => (localStorage.getItem("gitint.depth") === "deep" ? "deep" : "fast"))
+  useEffect(() => localStorage.setItem("gitint.depth", depth), [depth])
+  // A regex the secret scan of repos analyzed from now on also looks for, as `--grep`.
+  const [grep, setGrep] = useState<GrepSetting>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("gitint.grep") ?? "{}")
+      return { on: Boolean(saved.on), pattern: String(saved.pattern ?? ""), check: { ok: false, error: "" } }
+    } catch {
+      return { on: false, pattern: "", check: { ok: false, error: "" } }
+    }
+  })
+  useEffect(() => {
+    localStorage.setItem("gitint.grep", JSON.stringify({ on: grep.on, pattern: grep.pattern }))
+    if (!grep.pattern) return
+    // Checked by GitInt, with the engine that will run it.
+    const id = setTimeout(async () => {
+      const check = await checkGrep(grep.pattern).catch(() => ({ ok: false, error: "GitInt can't be reached" }))
+      setGrep((g) => (g.pattern === grep.pattern ? { ...g, check } : g))
+    }, 300)
+    return () => clearTimeout(id)
+  }, [grep.on, grep.pattern])
+  const activeGrep = grep.on && grep.pattern && grep.check.ok ? grep.pattern : null
+  const [theme, setTheme] = useState<"dark" | "light">(() => (document.documentElement.dataset.theme === "light" ? "light" : "dark"))
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem("gitint.theme", theme)
+  }, [theme])
   const flow = useReactFlow()
 
   const view: View | null = useMemo(
@@ -169,7 +208,7 @@ function Graph() {
         reveal.current = (v) =>
           [...v.cards.values()].find((c) => c.kind === "consensus" && c.ident.value.toLowerCase() === key)?.id
         try {
-          await startConsensus(target)
+          await startConsensus(target, depth)
           refresh()
         } catch (e) {
           setPending((p) => {
@@ -188,7 +227,7 @@ function Graph() {
         const ids = target.kind === "repo" ? [`repo:${low}`] : [`person:${low}`, `org:${low}`]
         reveal.current = (v) => ids.find((id) => v.cards.has(id))
         try {
-          await startAnalysis(target.kind, target.value, from)
+          await startAnalysis(target.kind, target.value, from, target.kind === "repo" ? activeGrep : null)
           refresh()
         } catch (e) {
           setAnalyzing((m) => {
@@ -208,7 +247,7 @@ function Graph() {
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state?.consensus, state?.analyze, refresh, pages],
+    [state?.consensus, state?.analyze, refresh, pages, depth, activeGrep],
   )
 
   // ---- nodes: render first, measure, then lay out and animate ----
@@ -427,7 +466,14 @@ function Graph() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar state={state} view={view} error={error} onPage={focus} />
+      <TopBar
+        state={state}
+        view={view}
+        error={error}
+        onPage={focus}
+        theme={theme}
+        onTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+      />
       <main className="relative min-h-0 flex-1">
         {error === "auth" ? (
           <Empty title="Open the link printed by GitInt" body="This page needs the link with its key, shown at the top of every page in the terminal." />
@@ -468,12 +514,16 @@ function Graph() {
               position="bottom-right"
               pannable
               zoomable
-              bgColor="oklch(0.178 0 0)"
-              maskColor="oklch(0.145 0 0 / 0.7)"
-              nodeColor={(n) => ((n as CardNode).data.card.kind === "frame" ? "oklch(1 0 0 / 0.04)" : "oklch(1 0 0 / 0.22)")}
+              style={{ width: PANEL_WIDTH, height: MINIMAP_HEIGHT }}
+              bgColor={theme === "dark" ? "oklch(0.178 0 0)" : "oklch(0.99 0 0)"}
+              maskColor={theme === "dark" ? "oklch(0.145 0 0 / 0.7)" : "oklch(0.975 0 0 / 0.7)"}
+              nodeColor={(n) => {
+                const frame = (n as CardNode).data.card.kind === "frame"
+                return theme === "dark" ? (frame ? "oklch(1 0 0 / 0.04)" : "oklch(1 0 0 / 0.22)") : frame ? "oklch(0 0 0 / 0.04)" : "oklch(0 0 0 / 0.16)"
+              }}
               nodeBorderRadius={6}
             />
-            <Tools />
+            <Tools depth={depth} onDepth={setDepth} grep={grep} onGrep={setGrep} />
           </ReactFlow>
         )}
         {toast ? (
@@ -522,18 +572,35 @@ const TOOLS = [
   { name: "TruffleHog", url: "https://github.com/trufflesecurity/trufflehog" },
   { name: "Gitleaks", url: "https://github.com/gitleaks/gitleaks" },
 ]
-/** The minimap's default height, and the gap kept above it. */
+/** The minimap's height, and the width it shares with the Tools box above it. */
 const MINIMAP_HEIGHT = 150
+const PANEL_WIDTH = 248
 
 /** Above the minimap, folded by default: it opens upwards. */
-function Tools() {
+interface GrepSetting {
+  on: boolean
+  pattern: string
+  check: { ok: boolean; error: string }
+}
+
+function Tools({
+  depth,
+  onDepth,
+  grep,
+  onGrep,
+}: {
+  depth: SearchDepth
+  onDepth: (d: SearchDepth) => void
+  grep: GrepSetting
+  onGrep: (update: (g: GrepSetting) => GrepSetting) => void
+}) {
   const [open, setOpen] = useState(false)
   return (
     <Panel
       position="bottom-right"
-      aria-label="Tools used"
-      style={{ marginBottom: 15 + MINIMAP_HEIGHT + 8 }}
-      className="w-[200px] rounded-[10px] bg-surface p-1 shadow-raised"
+      aria-label="Search tools"
+      style={{ marginBottom: 15 + MINIMAP_HEIGHT + 8, width: PANEL_WIDTH }}
+      className="rounded-[10px] bg-surface p-1 shadow-raised"
     >
       <button
         type="button"
@@ -541,26 +608,156 @@ function Tools() {
         onClick={() => setOpen((v) => !v)}
         className="press flex h-7 w-full items-center gap-1 rounded-md px-2 text-ui font-semibold text-fg hover:bg-hover"
       >
-        Tools
+        Search tools
         <ChevronUp aria-hidden="true" className={`ml-auto size-3.5 text-fg-subtle transition-transform duration-200 ${open ? "" : "rotate-180"}`} />
       </button>
+      <div hidden={!open} className="rise">
+        <GrepRow grep={grep} onGrep={onGrep} />
+      </div>
       <ul hidden={!open} className="rise">
         {TOOLS.map((t) => (
-          <li key={t.name}>
+          <li key={t.name} className="flex items-center gap-1">
             <a
               href={t.url}
               target="_blank"
               rel="noreferrer noopener"
               title={`${t.name} on GitHub`}
-              className="press flex h-7 items-center gap-2 rounded-md px-2 text-ui text-fg-muted hover:bg-hover hover:text-fg"
+              className="press flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-ui text-fg-muted hover:bg-hover hover:text-fg"
             >
               <GitHubMark className="size-3.5 shrink-0" />
               {t.name}
             </a>
+            {t.name === "Consensus" ? <DepthSwitch depth={depth} onDepth={onDepth} /> : null}
           </li>
         ))}
       </ul>
     </Panel>
+  )
+}
+
+/** Grep in the secret scan of repos analyzed from now on: on or off, and its regex. */
+function GrepRow({ grep, onGrep }: { grep: GrepSetting; onGrep: (update: (g: GrepSetting) => GrepSetting) => void }) {
+  const bad = grep.on && grep.pattern && !grep.check.ok && grep.check.error
+  const valid = grep.on && grep.pattern && grep.check.ok
+  return (
+    <div className="px-2 pb-1">
+      <div className="flex h-7 items-center gap-2">
+        <Regex aria-hidden="true" className="size-3.5 shrink-0 text-fg-muted" strokeWidth={2} />
+        <span className="text-ui text-fg-muted">Grep</span>
+        <span className="text-caption text-fg-subtle">in secret scans</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={grep.on}
+          aria-label="Grep in secret scans"
+          onClick={() => onGrep((g) => ({ ...g, on: !g.on }))}
+          className={`press relative ml-auto h-4 w-7 shrink-0 rounded-full transition-colors ${grep.on ? "bg-solid" : "bg-ink/[0.14]"}`}
+        >
+          <span
+            className={`absolute top-0.5 left-0.5 size-3 rounded-full bg-raised shadow-raised transition-transform duration-200 ${
+              grep.on ? "translate-x-3" : ""
+            }`}
+          />
+        </button>
+      </div>
+      {grep.on ? (
+        <div className="relative pb-1.5">
+          <input
+            type="text"
+            value={grep.pattern}
+            onChange={(e) => onGrep((g) => ({ ...g, pattern: e.target.value, check: { ok: false, error: "" } }))}
+            placeholder="Regex, e.g. AKIA[0-9A-Z]{16}"
+            aria-label="Grep regex, for repos analyzed from now on"
+            aria-invalid={Boolean(bad)}
+            title="Used in the secret scan of repos analyzed from now on"
+            spellCheck={false}
+            className={`h-7 w-full rounded-md bg-ink/[0.05] px-2 font-mono text-caption text-fg outline-none placeholder:font-sans placeholder:text-fg-subtle focus:bg-ink/[0.08] ${
+              bad ? "pr-7 ring-1 ring-danger/60" : valid ? "ring-1 ring-success/70" : ""
+            }`}
+          />
+          {bad ? <RegexError error={grep.check.error} /> : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** A red mark at the end of an invalid regex; hovering it says what is wrong. */
+function RegexError({ error }: { error: string }) {
+  const [show, setShow] = useState(false)
+  return (
+    <span className="absolute top-0 right-0 flex h-7 items-center pr-1.5">
+      <button
+        type="button"
+        aria-label={`Invalid regex: ${error}`}
+        onMouseEnter={() => setShow(true)}
+        onMouseLeave={() => setShow(false)}
+        onFocus={() => setShow(true)}
+        onBlur={() => setShow(false)}
+        className="grid size-5 place-items-center rounded-full text-danger"
+      >
+        <CircleAlert aria-hidden="true" className="size-3.5" strokeWidth={2} />
+      </button>
+      {show ? (
+        <span
+          role="tooltip"
+          className="absolute right-0 bottom-full z-20 mb-1 w-max max-w-[220px] rounded-md bg-raised px-2 py-1.5 text-caption text-pretty text-fg-muted shadow-overlay"
+        >
+          <b className="font-semibold text-danger">Invalid regex</b> {error}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+/** Fast or deep Consensus searches from this page; the (i) says what each means. */
+function DepthSwitch({ depth, onDepth }: { depth: SearchDepth; onDepth: (d: SearchDepth) => void }) {
+  const [info, setInfo] = useState(false)
+  const show = () => setInfo(true)
+  const hide = () => setInfo(false)
+  return (
+    <div className="flex shrink-0 items-center gap-1 pr-1">
+      <div role="radiogroup" aria-label="Consensus search" className="flex rounded-md bg-ink/[0.05] p-0.5">
+        {(["fast", "deep"] as const).map((d) => (
+          <button
+            key={d}
+            type="button"
+            role="radio"
+            aria-checked={depth === d}
+            onClick={() => onDepth(d)}
+            className={`press h-5 rounded-[5px] px-2 text-caption font-medium ${
+              depth === d ? "bg-solid text-on-solid" : "text-fg-muted hover:text-fg"
+            }`}
+          >
+            {d === "fast" ? "Fast" : "Deep"}
+          </button>
+        ))}
+      </div>
+      <span className="relative">
+        <button
+          type="button"
+          aria-label="Fast or deep: what changes"
+          aria-describedby="depth-info"
+          onMouseEnter={show}
+          onMouseLeave={hide}
+          onFocus={show}
+          onBlur={hide}
+          className="grid size-5 place-items-center rounded-full text-fg-subtle hover:text-fg"
+        >
+          <Info aria-hidden="true" className="size-3.5" strokeWidth={2} />
+        </button>
+        <span
+          id="depth-info"
+          role="tooltip"
+          hidden={!info}
+          className="absolute right-0 bottom-full z-20 mb-1.5 rounded-md bg-raised px-2 py-1.5 text-caption whitespace-nowrap text-fg-muted shadow-overlay"
+        >
+          <b className="font-semibold text-fg">Fast</b> 300 sites, ~20 s
+          <br />
+          <b className="font-semibold text-fg">Deep</b> ~9,400 checks, ~6 min
+        </span>
+      </span>
+    </div>
   )
 }
 
@@ -571,11 +768,15 @@ function TopBar({
   view,
   error,
   onPage,
+  theme,
+  onTheme,
 }: {
   state: SessionState | null
   view: View | null
   error: string | null
   onPage: (p: Page) => void
+  theme: "dark" | "light"
+  onTheme: () => void
 }) {
   const running = state ? Object.values(state.jobs).filter((j) => j.state === "running").length : 0
   const analyses = state ? Object.values(state.analyses ?? {}).filter((a) => a.state === "running").length : 0
@@ -628,6 +829,15 @@ function TopBar({
             GitInt has stopped
           </span>
         ) : null}
+        <button
+          type="button"
+          onClick={onTheme}
+          aria-label={theme === "dark" ? "Light theme" : "Dark theme"}
+          title={theme === "dark" ? "Light theme" : "Dark theme"}
+          className="press -mr-1 grid size-7 place-items-center rounded-lg text-fg-muted hover:bg-hover hover:text-fg"
+        >
+          {theme === "dark" ? <Sun aria-hidden="true" className="size-4" strokeWidth={1.75} /> : <Moon aria-hidden="true" className="size-4" strokeWidth={1.75} />}
+        </button>
       </div>
     </header>
   )

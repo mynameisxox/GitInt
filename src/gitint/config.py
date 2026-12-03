@@ -12,6 +12,8 @@ CONFIG_PATH = Path(os.environ.get("GITINT_CONFIG",
 @dataclass
 class Config:
     large_repo_mb: int = 500
+    # Requests Consensus makes at once; raise it if your DNS resolver keeps up.
+    consensus_requests: int = 20
     cache_dir: Path = Path.home() / ".cache" / "gitint"
     github_token: str | None = None
 
@@ -22,6 +24,8 @@ class Config:
             data = tomllib.loads(CONFIG_PATH.read_text())
             if "large_repo_mb" in data:
                 cfg.large_repo_mb = data["large_repo_mb"]
+            if "consensus_requests" in data:
+                cfg.consensus_requests = int(data["consensus_requests"])
             if "cache_dir" in data:
                 cfg.cache_dir = Path(data["cache_dir"]).expanduser()
         cfg.github_token = _resolve_token()
