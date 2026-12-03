@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import typer
@@ -16,11 +17,11 @@ from .collect.repo import analyze_repo
 from .collect.org import analyze_org
 from .collect.user import analyze_user
 from .config import Config
-from .export import SESSION, export_session, utc
 from .github import GitHubAPI, clone_repo, count_pr_refs, parse_repo_url, parse_user
 from .models import EntityType, Run, entity_id
 from .pivot.consensus import record_pivot, run_consensus_cmd
 from .scan.secrets import group_findings, scan_secrets
+from .session import SESSION
 from .tools import external
 
 console = Console()
@@ -102,6 +103,53 @@ def _confirm(message: str, default: bool) -> bool:
     return typer.confirm(message, default=default)
 
 
+_UI_URL: str | None = None
+
+
+def _start_ui(disabled: bool, cfg: Config) -> None:
+    """Serve the graph view while GitInt runs (interactive runs only: the server
+    stops when GitInt exits). The browser is never opened: the link is printed."""
+    global _UI_URL
+    import sys
+    if disabled or _UI_URL or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    from .web.server import start
+    SESSION.config = cfg  # analyses started from the web view use it
+    _UI_URL = start(SESSION)
+    if _UI_URL:
+        _ui_banner()
+        console.print()
+
+
+def _ui_banner() -> None:
+    if _UI_URL:
+        console.print(Text("◉ Graph view  ").append_text(_link(_UI_URL, _UI_URL)), soft_wrap=True)
+
+
+@contextmanager
+def _busy(what: str):
+    """Tell the graph view what the terminal is doing."""
+    previous, SESSION.busy = SESSION.busy, what
+    try:
+        yield
+    finally:
+        SESSION.busy = previous
+
+
+def _page_top() -> None:
+    """Every page starts with the graph view link, and a blank line."""
+    console.print()
+    if _UI_URL:
+        _ui_banner()
+        console.print()
+
+
+def _ask(prompt, message: str, **kwargs):
+    """A questionary prompt with the graph view link on its first line, so it
+    stays on screen while picking from a long list."""
+    if _UI_URL:
+        kwargs.setdefault("qmark", f"◉ Graph view  {_UI_URL}\n?")
+    return prompt(message, **kwargs).unsafe_ask()
 
 
 @app.command(cls=_Command, short_help="Analyze a repository: contributors, emails, keys and leaked secrets.")
@@ -115,6 +163,7 @@ def repo(
     grep: list[str] = typer.Option(None, "--grep", help="Extra regex to search for (repeatable)."),
     live: bool = typer.Option(False, "--live", help="Show Consensus output live, one target at a time."),
     keep_cache: bool = typer.Option(False, "--keep-cache", help="Keep the cloned repo after the run."),
+    no_ui: bool = typer.Option(False, "--no-ui", help="Don't serve the graph view."),
 ):
     """Clones the repo (all branches, tags and pull requests) and lists everyone who
     committed: names, emails, GitHub logins, commit timezones and co-authors. Then
@@ -122,9 +171,11 @@ def repo(
     --grep patterns. Each finding links to its source on GitHub.
 
     Then a menu lets you run Consensus on the emails and usernames found, or run
-    the user analysis on one of the contributors, or export the session as linked
-    Markdown notes. Ctrl+C quits. The clone is
+    the user analysis on one of the contributors or on the owner. Ctrl+C quits. The clone is
     deleted unless --keep-cache.
+
+    While GitInt runs, a local web page shows everything explored as a graph
+    (its link is at the top of every page); --no-ui turns it off.
     """
     try:
         ref = parse_repo_url(url)
@@ -136,6 +187,7 @@ def repo(
         except re.error as exc:
             raise typer.BadParameter(f"{pattern!r}: {exc}", param_hint="--grep")
     cfg = Config.load()
+    _start_ui(no_ui, cfg)
     api = _api(cfg)
     try:
         if not _repo_flow(cfg, api, ref, full=full, light=light, no_secrets=no_secrets,
@@ -150,12 +202,26 @@ def _repo_flow(cfg: Config, api: GitHubAPI, ref, *, full: bool = False, light: b
                no_secrets: bool = False, verify: bool = False, grep: list[str] | None = None,
                live: bool = False, keep_cache: bool = False,
                parent: str | None = None) -> bool:
+    with _busy(f"Analyzing {ref.full}"):
+        run = _collect_repo(cfg, api, ref, full=full, light=light, no_secrets=no_secrets,
+                            verify=verify, grep=grep, keep_cache=keep_cache)
+    if run is None:
+        return False
+    SESSION.add("repo", ref.full, run, parent)
+    _print_repo(run, ref.full)
+    _repo_menu(cfg, api, run, ref.full, live=live, parent=parent)
+    return True
+
+
+def _collect_repo(cfg: Config, api: GitHubAPI, ref, *, full: bool, light: bool,
+                  no_secrets: bool, verify: bool, grep: list[str] | None,
+                  keep_cache: bool) -> Run | None:
     run = Run(target=ref.full, kind="repo")
 
     meta = api.repo(ref)
     if meta.get("message") == "Not Found":
         console.print(f"[red]Repository not found:[/] {ref.full}")
-        return False
+        return None
     size_mb = (meta.get("size") or 0) / 1024
 
     use_light = light
@@ -178,7 +244,11 @@ def _repo_flow(cfg: Config, api: GitHubAPI, ref, *, full: bool = False, light: b
                      ", without pull requests" if prs else "") + ")")
     try:
         analyze_repo(run, ref, clone, api, grep_patterns=grep)
-        if not use_light and not no_secrets:
+        if no_secrets:
+            run.meta["secrets_skipped"] = "--no-secrets"
+        elif use_light:
+            run.meta["secrets_skipped"] = "light clone"
+        else:
             if verify:
                 console.print("[red]--verify will test found keys against their providers. "
                               "Only do this within an authorized engagement.[/]")
@@ -190,15 +260,14 @@ def _repo_flow(cfg: Config, api: GitHubAPI, ref, *, full: bool = False, light: b
                         run, clone.path, ref.full, th, gl, verify=verify,
                         on_step=lambda m: status.update(f"[cyan]Scanning — {m}[/]"))
                 console.print(f"[cyan]Secret scan done[/] — {found} finding(s)")
+                run.meta["secrets_scanned"] = True
+                run.meta["secret_tools"] = " + ".join(t for t, ok in (("TruffleHog", th), ("Gitleaks", gl)) if ok)
+            else:
+                run.meta["secrets_skipped"] = "TruffleHog and Gitleaks unavailable"
     finally:
         if not keep_cache:
             shutil.rmtree(clone.path, ignore_errors=True)
-
-    SESSION.add("repo", ref.full, run)
-    _print_people(run)
-    _print_secrets(run)
-    _repo_menu(cfg, api, run, ref.full, live=live, parent=parent)
-    return True
+    return run
 
 
 @app.command(cls=_Command, short_help="Analyze a user: profile, GPG/SSH keys, orgs and repos.")
@@ -206,6 +275,7 @@ def user(
     login: str = typer.Argument(..., help="GitHub username or profile URL."),
     max_repos: int = typer.Option(100, "--max-repos", help="Cap on repos listed."),
     live: bool = typer.Option(False, "--live", help="Show Consensus output live, one target at a time."),
+    no_ui: bool = typer.Option(False, "--no-ui", help="Don't serve the graph view."),
 ):
     """Collects the public profile (name, company, location, bio, public email),
     the emails found in their GPG keys and in the commits of their own repos, their
@@ -215,14 +285,14 @@ def user(
     Then a menu lets you list all their followers, following or repos, analyze one
     of those accounts or one of their organizations, run the full repo analysis on
     one of their repos, scan their repos for secrets, or run Consensus on their
-    emails and username, or export the session as linked Markdown notes. Ctrl+C
-    quits. On an organization, this runs `gitint org`.
+    emails and username. Ctrl+C quits. On an organization, this runs `gitint org`.
     """
     try:
         login = parse_user(login)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="LOGIN")
     cfg = Config.load()
+    _start_ui(no_ui, cfg)
     api = _api(cfg)
     try:
         if not _user_flow(cfg, api, login, max_repos=max_repos, live=live):
@@ -235,19 +305,21 @@ def _user_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
                live: bool = False, parent: str | None = None) -> bool:
     run = Run(target=login, kind="user")
     try:
-        with console.status(f"[cyan]Collecting {login}…[/]") as status:
+        with _busy(f"Analyzing {login}"), \
+                console.status(f"[cyan]Collecting {login}…[/]") as status:
             profile = api.user(login)
-            if profile.get("type") == "Organization":
-                status.stop()
-                console.print(f"[dim]{login} is an organization.[/]")
-                return _org_flow(cfg, api, login, max_repos=max_repos, live=live, parent=parent)
-            analyze_user(run, login, api, max_repos=max_repos, profile=profile,
-                         on_step=lambda m: status.update(f"[cyan]Collecting {login} — {m}[/]"))
+            is_org = profile.get("type") == "Organization"
+            if not is_org:
+                analyze_user(run, login, api, max_repos=max_repos, profile=profile,
+                             on_step=lambda m: status.update(f"[cyan]Collecting {login} — {m}[/]"))
     except LookupError as exc:
         console.print(f"[red]{exc}[/]")
         return False
+    if is_org:
+        console.print(f"[dim]{login} is an organization.[/]")
+        return _org_flow(cfg, api, login, max_repos=max_repos, live=live, parent=parent)
     login = run.meta["users"][-1]
-    SESSION.add("user", login, run)
+    SESSION.add("user", login, run, parent)
     _print_user(run, login)
     _user_menu(cfg, api, run, login, live=live, parent=parent,
                max_repos=max_repos)
@@ -259,6 +331,7 @@ def org(
     login: str = typer.Argument(..., help="Organization login or URL."),
     max_repos: int = typer.Option(100, "--max-repos", help="Cap on repos listed."),
     live: bool = typer.Option(False, "--live", help="Show Consensus output live, one target at a time."),
+    no_ui: bool = typer.Option(False, "--no-ui", help="Don't serve the graph view."),
 ):
     """Collects the organization's public profile (name, description, location,
     blog, email, creation date), its public members (first 50 shown) and its repos
@@ -266,14 +339,14 @@ def org(
 
     Then a menu lets you list all members or repos, run the user analysis on one
     of the members, the full repo analysis on one of the repos, scan their repos
-    for secrets, run Consensus on its email and handle, or export the session as
-    linked Markdown notes. Ctrl+C quits.
+    for secrets, or run Consensus on its email and handle. Ctrl+C quits.
     """
     try:
         login = parse_user(login)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="LOGIN")
     cfg = Config.load()
+    _start_ui(no_ui, cfg)
     api = _api(cfg)
     try:
         if not _org_flow(cfg, api, login, max_repos=max_repos, live=live):
@@ -286,13 +359,14 @@ def _org_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
               live: bool = False, parent: str | None = None) -> bool:
     run = Run(target=login, kind="org")
     try:
-        with console.status(f"[cyan]Collecting {login}…[/]") as status:
+        with _busy(f"Analyzing {login}"), \
+                console.status(f"[cyan]Collecting {login}…[/]") as status:
             login = analyze_org(run, login, api, max_repos=max_repos, on_step=lambda m:
                                 status.update(f"[cyan]Collecting {login} — {m}[/]"))
     except LookupError as exc:
         console.print(f"[red]{exc}[/]")
         return False
-    SESSION.add("org", login, run)
+    SESSION.add("org", login, run, parent)
     _print_org(run, login)
     _org_menu(cfg, api, run, login, live=live, parent=parent, max_repos=max_repos)
     return True
@@ -321,11 +395,11 @@ def _ask_jobs(count: int) -> int | None:
     import questionary
 
     limit = min(count, 20)
-    answer = questionary.text(
+    answer = _ask(questionary.text,
         f"How many searches at once? (1-{limit}, Enter = {min(DEFAULT_JOBS, limit)})",
         default="",
         validate=lambda v: v == "" or (v.isdigit() and 1 <= int(v) <= limit)
-        or f"Enter a number between 1 and {limit}").unsafe_ask()
+        or f"Enter a number between 1 and {limit}")
     return int(answer) if answer else min(DEFAULT_JOBS, limit)
 
 
@@ -341,19 +415,21 @@ def _run_pivots(cfg: Config, run: Run, targets: list[str], live: bool, jobs: int
         console.print(f"  ({i}/{len(targets)}) ", end="")
         _report_pivot(result)
 
+    plural = "s" if len(targets) != 1 else ""
     try:
-        if live or len(targets) == 1 or jobs <= 1:
-            for i, t in enumerate(targets, 1):
-                console.print(f"[cyan]Consensus[/] {t}…")
-                done(run_consensus_cmd(t, binary, out_dir, live=live), i)
-        else:
-            from concurrent.futures import ThreadPoolExecutor, as_completed
-            console.print(f"[cyan]Consensus[/] on {len(targets)} targets…")
-            with ThreadPoolExecutor(max_workers=jobs) as pool:
-                futures = [pool.submit(run_consensus_cmd, t, binary, out_dir)
-                           for t in targets]
-                for i, future in enumerate(as_completed(futures), 1):
-                    done(future.result(), i)
+        with _busy(f"Consensus on {len(targets)} target{plural}"):
+            if live or len(targets) == 1 or jobs <= 1:
+                for i, t in enumerate(targets, 1):
+                    console.print(f"[cyan]Consensus[/] {t}…")
+                    done(run_consensus_cmd(t, binary, out_dir, live=live), i)
+            else:
+                from concurrent.futures import ThreadPoolExecutor, as_completed
+                console.print(f"[cyan]Consensus[/] on {len(targets)} targets…")
+                with ThreadPoolExecutor(max_workers=jobs) as pool:
+                    futures = [pool.submit(run_consensus_cmd, t, binary, out_dir)
+                               for t in targets]
+                    for i, future in enumerate(as_completed(futures), 1):
+                        done(future.result(), i)
     finally:
         shutil.rmtree(out_dir, ignore_errors=True)
     _print_accounts(run, targets)
@@ -453,22 +529,16 @@ def _run_menu(name: str, parent: str | None, build, redraw=None) -> None:
             return
         choices = [questionary.Choice(label, i) for i, (label, _) in enumerate(items)]
         choices.append(questionary.Choice(f"Go back to {parent}" if parent else "Quit", "quit"))
-        choices.append(questionary.Choice("Export session (Obsidian folder)", "export"))
         console.print()
         try:
-            picked = questionary.select(
-                f"{name} — what next? (Ctrl+C to {'go back' if parent else 'quit'})",
-                choices=choices).unsafe_ask()
+            picked = _ask(questionary.select,
+                          f"{name} — what next? (Ctrl+C to {'go back' if parent else 'quit'})",
+                          choices=choices)
         except KeyboardInterrupt:
             return
         if picked in (None, "quit"):
             return
-        if picked == "export":
-            _run_action(_export_session)
-            continue
         if _run_action(items[picked][1]) and redraw:
-            console.print()
-            console.rule(f"[bold]{name}[/]")
             redraw()
 
 
@@ -481,39 +551,11 @@ def _run_action(action) -> bool:
 
 
 def _with_consensus(items: list, cfg: Config, run: Run, live: bool) -> list:
-    """Consensus last among the actions; Export session sits under Go back / Quit."""
+    """Consensus last among the actions."""
     if _pivot_candidates(run):
         items.append(("Consensus lookup",
                       lambda: _offer_pivots(cfg, run, live=live)))
     return items
-
-
-def _export_session() -> bool:
-    import questionary
-
-    first = SESSION.pages[0][1] if SESSION.pages else "session"
-    default = (f"gitint-{re.sub(r'[^A-Za-z0-9._-]+', '-', first).strip('-')}-"
-               f"{SESSION.started:%Y-%m-%d-%H%M}")
-
-    def free(value: str) -> bool | str:
-        path = Path(value.strip() or default).expanduser()
-        if path.exists() and (not path.is_dir() or any(path.iterdir())):
-            return "That folder exists and is not empty"
-        return True
-
-    answer = questionary.path("Export to folder:", default=default, only_directories=True,
-                              validate=free).unsafe_ask()
-    dest = Path((answer or default).strip()).expanduser().resolve()
-    with console.status("[cyan]Exporting…[/]"):
-        counts = export_session(SESSION, dest)
-    names = {"users": "user", "orgs": "org", "repos": "repo", "emails": "email", "people": "person"}
-    summary = ", ".join(f"{n} {kind if n != 1 else names.get(kind, kind)}"
-                        for kind, n in sorted(counts.items())) or "no notes"
-    console.print(f"[green]Exported[/] {len(SESSION.pages)} page"
-                  f"{'s' if len(SESSION.pages) != 1 else ''} to {dest}")
-    console.print(f"[dim]{summary}, plus GitInt export.md and graph.json. "
-                  "Open the folder as an Obsidian vault.[/]")
-    return False
 
 
 def _account_flow(cfg: Config, api: GitHubAPI, login: str, *, live: bool,
@@ -529,19 +571,15 @@ def _repo_menu(cfg: Config, api: GitHubAPI, run: Run, name: str, live: bool,
     is_org = bool(repo and repo.attrs.get("owner_type") == "Organization")
 
     def analyze_contributor() -> bool:
-        picked = _pick_contributor(run)
-        return bool(picked) and _user_flow(cfg, api, picked, live=live, parent=name)
+        picked = _pick_contributor(run, owner, is_org)
+        return bool(picked) and _account_flow(cfg, api, picked, live=live, parent=name)
 
     def build():
-        items = []
-        if _contributors_with_login(run):
-            items.append(("Contributor analysis", analyze_contributor))
-        if owner.lower() != (parent or "").lower():
-            items.append((f"Owner analysis ({owner}{', organization' if is_org else ''})",
-                          lambda: _account_flow(cfg, api, owner, live=live, parent=name)))
+        # The owner is in the list too, an organization included.
+        items = [("Contributors analysis", analyze_contributor)]
         return _with_consensus(items, cfg, run, live)
 
-    _run_menu(name, parent, build, redraw=lambda: (_print_people(run), _print_secrets(run)))
+    _run_menu(name, parent, build, redraw=lambda: _print_repo(run, name))
 
 
 def _contributors_with_login(run: Run) -> list:
@@ -550,12 +588,17 @@ def _contributors_with_login(run: Run) -> list:
     return sorted(people, key=_people_order)
 
 
-def _pick_contributor(run: Run) -> str | None:
+def _pick_contributor(run: Run, owner: str, is_org: bool) -> str | None:
+    """A contributor, or the repo's owner: listed first when it is not a contributor
+    (an organization, or an owner without commits here)."""
     import questionary
 
     people = _contributors_with_login(run)
     width = len(str(len(people)))
     choices = [questionary.Choice("Back", "__back"), questionary.Separator()]
+    if not any(p.attrs["login"].lower() == owner.lower() for p in people):
+        choices.append(questionary.Choice(
+            f"{'':>{width}}  {owner} (owner{', organization' if is_org else ''})", owner))
     for i, p in enumerate(people, 1):
         commits = p.attrs.get("commit_count") or 0
         roles = "".join(f" ({r})" for r in p.attrs.get("roles") or [])
@@ -563,9 +606,9 @@ def _pick_contributor(run: Run) -> str | None:
             f"{i:>{width}}  {p.attrs['login']}{roles}  ({commits} commit{'s' if commits != 1 else ''})",
             p.attrs["login"]))
     try:
-        answer = questionary.select("Which contributor? (type to filter, Ctrl+C to go back)",
+        answer = _ask(questionary.select, "Which contributor? (type to filter, Ctrl+C to go back)",
                                     choices=choices, use_search_filter=True,
-                                    use_jk_keys=False).unsafe_ask()
+                                    use_jk_keys=False)
     except KeyboardInterrupt:
         return None
     return None if answer in (None, "__back") else answer
@@ -588,9 +631,9 @@ def _user_menu(cfg: Config, api: GitHubAPI, run: Run, login: str, live: bool,
 
     def pick_follow() -> bool:
         kinds = [k for k in ("followers", "following") if person.attrs.get(k)]
-        kind = kinds[0] if len(kinds) == 1 else questionary.select(
+        kind = kinds[0] if len(kinds) == 1 else _ask(questionary.select,
             "Which list?", choices=[questionary.Choice(
-                f"{k.capitalize()} ({person.attrs[k]:,})", k) for k in kinds]).unsafe_ask()
+                f"{k.capitalize()} ({person.attrs[k]:,})", k) for k in kinds])
         return analyze(_pick_account(pager(kind)))
 
     def pick_org() -> bool:
@@ -645,7 +688,8 @@ def _repo_items(items: list, cfg: Config, api: GitHubAPI, run: Run, repos: list,
                 owner: str, live: bool) -> None:
     if len(repos) > REPOS_SHOWN:
         items.append((f"Repositories list ({len(repos)})", lambda: (
-            _section(f"Repositories of {owner} ({len(repos)})"), _print_repos(repos))[-1]))
+            _page_top(), _section(f"Repositories of {owner} ({len(repos)})"),
+            _print_repos(repos))[-1]))
     if repos:
         items.append(("Repository analysis",
                       lambda: _pick_and_analyze_repo(cfg, api, repos, owner, live=live)))
@@ -696,10 +740,10 @@ def _page_nav(pager: _Pages, page: int, count: int) -> list:
 def _ask_page(pages: int) -> int:
     import questionary
 
-    answer = questionary.text(
+    answer = _ask(questionary.text,
         f"Page (1-{pages}):",
         validate=lambda v: (v.isdigit() and 1 <= int(v) <= pages)
-        or f"Enter a number between 1 and {pages}").unsafe_ask()
+        or f"Enter a number between 1 and {pages}")
     return int(answer)
 
 
@@ -717,9 +761,9 @@ def _pick_account(pager: _Pages, page: int = 1) -> str | None:
         choices += [questionary.Choice(f"{i:>{width}}  {acc['login']}", acc["login"])
                     for i, acc in enumerate(accounts, first)]
         try:
-            answer = questionary.select(
+            answer = _ask(questionary.select,
                 f"{pager.title}, {pager.label(page)}: who to analyze?",
-                choices=choices, use_search_filter=True, use_jk_keys=False).unsafe_ask()
+                choices=choices, use_search_filter=True, use_jk_keys=False)
             if answer == "__goto":
                 page = _ask_page(pager.pages)
                 continue
@@ -744,6 +788,7 @@ def _browse_accounts(pager: _Pages) -> str | None:
         first = (page - 1) * 100 + 1
         span = f"{first:,}–{first + len(accounts) - 1:,}" if accounts else "none"
         total = f" of {pager.total:,}" if pager.total else ""
+        _page_top()
         table = Table(title=f"{pager.title} — {pager.label(page)} ({span}{total})",
                       box=None, header_style="dim")
         table.add_column("#", justify="right", style="dim")
@@ -761,7 +806,7 @@ def _browse_accounts(pager: _Pages) -> str | None:
             choices.append(questionary.Choice("Account analysis…", "__pick"))
         choices.append(questionary.Choice("Back to menu", "__back"))
         try:
-            action = questionary.select("Page:", choices=choices).unsafe_ask()
+            action = _ask(questionary.select, "Page:", choices=choices)
             if action == "__goto":
                 page = _ask_page(pager.pages)
                 continue
@@ -786,7 +831,7 @@ def _pick_name(prompt: str, names: list[str]) -> str | None:
     choices = [questionary.Choice("Back", "__back"), questionary.Separator()]
     choices += [questionary.Choice(n, n) for n in names]
     try:
-        answer = questionary.select(prompt, choices=choices).unsafe_ask()
+        answer = _ask(questionary.select, prompt, choices=choices)
     except KeyboardInterrupt:
         return None
     return None if answer in (None, "__back") else answer
@@ -804,9 +849,9 @@ def _pick_and_analyze_repo(cfg: Config, api: GitHubAPI, repos: list, owner: str,
         desc = (r.attrs.get("description") or "")[:50]
         choices.append(questionary.Choice(
             f"{r.value}  ({', '.join(bits)}){'  — ' + desc if desc else ''}", r.value))
-    picked = questionary.select("Which repo? (type to filter, Ctrl+C to go back)",
+    picked = _ask(questionary.select, "Which repo? (type to filter, Ctrl+C to go back)",
                                 choices=choices, use_search_filter=True,
-                                use_jk_keys=False).unsafe_ask()
+                                use_jk_keys=False)
     if not picked or picked == "__back":
         return False
     return _repo_flow(cfg, api, parse_repo_url(picked), live=live, parent=owner)
@@ -818,10 +863,10 @@ def _scan_repos(cfg: Config, run: Run, repos: list) -> bool:
 
     own = sorted((r for r in repos if not r.attrs.get("fork")),
                  key=lambda r: r.attrs.get("pushed_at") or "", reverse=True)
-    answer = questionary.text(
+    answer = _ask(questionary.text,
         f"How many of their {len(own)} repos to scan, latest pushed first? (Enter = all)",
         validate=lambda v: v == "" or (v.isdigit() and 1 <= int(v) <= len(own))
-        or f"Enter a number between 1 and {len(own)}").unsafe_ask()
+        or f"Enter a number between 1 and {len(own)}")
     own = own[:int(answer)] if answer else own
     th, gl = _ensure("trufflehog", cfg), _ensure("gitleaks", cfg)
     if not (th or gl):
@@ -829,22 +874,23 @@ def _scan_repos(cfg: Config, run: Run, repos: list) -> bool:
     before = sum(1 for e in run.entities.values() if e.type is EntityType.SECRET)
     done = 0
     try:
-        for i, r in enumerate(own, 1):
-            ref = parse_repo_url(r.value)
-            tag = f"({i}/{len(own)}) {ref.full}"
-            if (r.attrs.get("size_kb") or 0) / 1024 > cfg.large_repo_mb:
-                console.print(f"  {tag}: [yellow]skipped[/] (over {cfg.large_repo_mb} MB, "
-                              f"use gitint repo for it)")
-                continue
-            with console.status(f"[cyan]{tag} — cloning…[/]") as status:
-                clone = clone_repo(ref, cfg.cache_dir, include_pr_refs=False)
-                try:
-                    found = scan_secrets(run, clone.path, ref.full, th, gl, on_step=lambda m:
-                                         status.update(f"[cyan]{tag} — {m}[/]"))
-                finally:
-                    shutil.rmtree(clone.path, ignore_errors=True)
-            done = i
-            console.print(f"  {tag}: {found} finding{'s' if found != 1 else ''}")
+        with _busy("Scanning repos for secrets"):
+            for i, r in enumerate(own, 1):
+                ref = parse_repo_url(r.value)
+                tag = f"({i}/{len(own)}) {ref.full}"
+                if (r.attrs.get("size_kb") or 0) / 1024 > cfg.large_repo_mb:
+                    console.print(f"  {tag}: [yellow]skipped[/] (over {cfg.large_repo_mb} MB, "
+                                  f"use gitint repo for it)")
+                    continue
+                with console.status(f"[cyan]{tag} — cloning…[/]") as status:
+                    clone = clone_repo(ref, cfg.cache_dir, include_pr_refs=False)
+                    try:
+                        found = scan_secrets(run, clone.path, ref.full, th, gl, on_step=lambda m:
+                                             status.update(f"[cyan]{tag} — {m}[/]"))
+                    finally:
+                        shutil.rmtree(clone.path, ignore_errors=True)
+                done = i
+                console.print(f"  {tag}: {found} finding{'s' if found != 1 else ''}")
     except KeyboardInterrupt:
         console.print(f"\n[yellow]Stopped[/] after {done} of {len(own)} repos.")
     run.meta["secrets_scanned"] = True
@@ -887,11 +933,11 @@ def _select_targets(run: Run) -> list[str]:
         return []
     choices.sort(key=lambda c: c.title)
     try:
-        picked = questionary.checkbox(
+        picked = _ask(questionary.checkbox,
             "Run Consensus on (space to select, Enter to run, Ctrl+C to go back):",
             choices=choices,
             validate=lambda sel: bool(sel) or "Press space to select a target first",
-        ).unsafe_ask()
+        )
     except KeyboardInterrupt:
         return []
     return picked or []
@@ -920,7 +966,7 @@ def _print_user(run: Run, login: str) -> None:
         header.append(f"  {a['name']}")
     if a.get("url"):
         header.append("  ").append_text(_link(a["url"], a["url"]))
-    console.print()
+    _page_top()
     console.print(header)
 
     grid = Table.grid(padding=(0, 2))
@@ -1008,7 +1054,7 @@ def _print_org(run: Run, login: str) -> None:
         header.append(f"  {a['name']}")
     header.append("  ").append_text(_link(a["url"], a["url"]))
     header.append("  organization", style="dim")
-    console.print()
+    _page_top()
     console.print(header)
 
     grid = Table.grid(padding=(0, 2))
@@ -1082,6 +1128,27 @@ def _people_order(person) -> tuple:
     roles = person.attrs.get("roles") or []
     return ("owner" not in roles, "first commit" not in roles,
             -(person.attrs.get("commit_count") or 0))
+
+
+def _print_repo(run: Run, name: str) -> None:
+    repo = run.entities.get(entity_id(EntityType.REPO, name))
+    _page_top()
+    header = Text(name, style="bold")
+    if repo and repo.attrs.get("url"):
+        header.append("  ").append_text(_link(repo.attrs["url"], repo.attrs["url"]))
+    console.print(header)
+    if repo and repo.attrs.get("description"):
+        console.print(repo.attrs["description"], style="dim", markup=False, highlight=False)
+    _print_people(run)
+    _print_secrets(run)
+
+
+def utc(offset: str) -> str:
+    """+05:30 -> UTC+5:30, -03:00 -> UTC-3, +00:00 -> UTC."""
+    sign, hours, minutes = offset[0], int(offset[1:3]), offset[4:6]
+    if hours == 0 and minutes == "00":
+        return "UTC"
+    return f"UTC{sign}{hours}" + (f":{minutes}" if minutes != "00" else "")
 
 
 def _print_people(run: Run) -> None:

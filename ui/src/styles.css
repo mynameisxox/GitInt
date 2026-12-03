@@ -1,0 +1,387 @@
+@import "tailwindcss";
+
+/*
+ * Third Eye's design tokens: a single untinted gray ramp, from the window's
+ * black to the light gray of the text, plus one red for what needs attention.
+ */
+@theme {
+  --color-*: initial;
+  --color-canvas: oklch(0.145 0 0);
+  --color-surface: oklch(0.178 0 0);
+  --color-raised: oklch(0.215 0 0);
+  --color-hover: oklch(1 0 0 / 0.06);
+  --color-selected: oklch(1 0 0 / 0.1);
+  --color-line: oklch(1 0 0 / 0.08);
+  --color-line-strong: oklch(1 0 0 / 0.14);
+  --color-fg: oklch(0.94 0 0);
+  --color-fg-muted: oklch(0.76 0 0);
+  --color-fg-subtle: oklch(0.66 0 0);
+  --color-solid: oklch(0.93 0 0);
+  --color-solid-hover: oklch(1 0 0);
+  --color-on-solid: oklch(0.18 0 0);
+  --color-danger: oklch(0.7 0.17 25);
+  --color-danger-soft: oklch(0.7 0.17 25 / 0.12);
+  --color-scrim: oklch(0 0 0 / 0.5);
+  --color-transparent: transparent;
+  --color-white: oklch(1 0 0);
+
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1.4;
+  --text-ui: 0.8125rem;
+  --text-ui--line-height: 1.4;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.5;
+
+  --ease-out-soft: cubic-bezier(0.2, 0, 0, 1);
+
+  --shadow-raised: 0 0 0 1px oklch(1 0 0 / 0.07), 0 1px 0 0 oklch(1 0 0 / 0.04) inset, 0 8px 24px -6px oklch(0 0 0 / 0.6);
+  --shadow-overlay: 0 0 0 1px oklch(1 0 0 / 0.09), 0 24px 64px -12px oklch(0 0 0 / 0.8), 0 4px 12px oklch(0 0 0 / 0.4);
+
+  --animate-spin-slow: spin 0.9s linear infinite;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  html {
+    color-scheme: dark;
+    background: var(--color-canvas);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-optical-sizing: auto;
+  }
+  body {
+    overflow: hidden;
+    font-size: var(--text-ui);
+    line-height: 1.4;
+  }
+  ::selection {
+    background: oklch(1 0 0 / 0.22);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-fg);
+    outline-offset: 2px;
+  }
+  button {
+    cursor: default;
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  /* Tactile feedback on click, always 0.96. */
+  .press {
+    transition-property: scale, background-color, color, opacity, box-shadow;
+    transition-duration: 150ms;
+    transition-timing-function: var(--ease-out-soft);
+  }
+  .press:active:not(:disabled) {
+    scale: 0.96;
+  }
+}
+
+/* ---- React Flow, in the same gray ramp ---- */
+
+.react-flow {
+  --xy-background-color: var(--color-canvas);
+  --xy-edge-stroke: oklch(1 0 0 / 0.2);
+  --xy-edge-stroke-width: 1.25;
+  --xy-handle-background-color: transparent;
+  --xy-handle-border-color: transparent;
+}
+.react-flow__pane {
+  cursor: default;
+}
+.react-flow__pane.dragging {
+  cursor: grabbing;
+}
+.react-flow__node {
+  cursor: default;
+}
+.react-flow__node.draggable {
+  cursor: grab;
+}
+.react-flow__node.dragging {
+  cursor: grabbing;
+}
+/* Measured first, invisible, then placed. Positions are animated in motion.ts. */
+.react-flow__node.unplaced,
+.react-flow__node.waiting {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---- entrances: a bubble that buds off its parent, or pops up in a grid ---- */
+
+.react-flow__node.entering > :is(.card, .frame) {
+  animation: bubble-in 640ms cubic-bezier(0.2, 0.9, 0.25, 1) var(--d, 0ms) both;
+}
+.react-flow__node.spawn > .card {
+  transform-origin: 0% 50%;
+}
+@keyframes bubble-in {
+  0% {
+    transform: scale(0.35);
+    opacity: 0;
+    filter: blur(6px);
+  }
+  40% {
+    opacity: 1;
+    filter: blur(0);
+  }
+  68% {
+    transform: scale(1.035);
+  }
+  84% {
+    transform: scale(0.99);
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+/* Another page of a grid: the cards slide across rather than pop up. */
+.react-flow__node.entering.fade > .card {
+  animation: fade-in 220ms var(--ease-out-soft) both;
+}
+.react-flow__node.entering:is(.slide-next, .slide-prev) > .card {
+  animation: slide-in 300ms var(--ease-out-soft) both;
+}
+.react-flow__node.slide-next > .card {
+  --from: 32px;
+}
+.react-flow__node.slide-prev > .card {
+  --from: -32px;
+}
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--from));
+  }
+}
+.react-flow__node.leaving.out-fade > .card {
+  animation: fade-out 160ms var(--ease-out-soft) both;
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+.react-flow__node.leaving:is(.out-next, .out-prev) > .card {
+  animation: slide-out 200ms var(--ease-out-soft) both;
+}
+.react-flow__node.out-next > .card {
+  --to: -32px;
+}
+.react-flow__node.out-prev > .card {
+  --to: 32px;
+}
+@keyframes slide-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--to));
+  }
+}
+.react-flow__node.leaving {
+  pointer-events: none;
+}
+.react-flow__node.leaving > :is(.card, .frame) {
+  animation: bubble-out 220ms var(--ease-out-soft) both;
+}
+@keyframes bubble-out {
+  to {
+    transform: scale(0.9);
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+
+/* ---- dragging: lifted off the canvas; out of a grid it lets go like a bubble ---- */
+
+.react-flow__node > .card {
+  transition:
+    scale 220ms var(--ease-out-soft),
+    box-shadow 220ms var(--ease-out-soft);
+}
+.react-flow__node.lifted > .card {
+  scale: 1.035;
+  box-shadow:
+    0 0 0 1px oklch(1 0 0 / 0.12),
+    0 1px 0 0 oklch(1 0 0 / 0.06) inset,
+    0 28px 60px -12px oklch(0 0 0 / 0.85),
+    0 8px 20px oklch(0 0 0 / 0.45);
+}
+.react-flow__node.dropzone > .frame::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+.frame {
+  position: relative;
+}
+/* The grid's outline: an SVG path, so it can bulge as a card leaves (membrane.ts). */
+/* Opaque, so links passing behind the grid do not show through it. */
+.frame .membrane path {
+  fill: oklch(0.158 0 0);
+  stroke: var(--color-line);
+  stroke-width: 1;
+  transition:
+    stroke 200ms var(--ease-out-soft),
+    fill 200ms var(--ease-out-soft);
+}
+.react-flow__node.taken > .frame .membrane path {
+  animation: take 700ms var(--ease-out-soft);
+}
+@keyframes take {
+  30% {
+    stroke: oklch(1 0 0 / 0.3);
+    fill: oklch(0.18 0 0);
+  }
+}
+.react-flow__node.dropzone > .frame .membrane path {
+  stroke: oklch(1 0 0 / 0.28);
+  fill: oklch(0.172 0 0);
+}
+.react-flow__node.dropzone > .frame::after {
+  border: 1px dashed oklch(1 0 0 / 0.3);
+  inset: 6px;
+  border-radius: 13px;
+}
+
+/* ---- inside cards ---- */
+
+/* Consensus results come in one after the other. */
+.rise {
+  animation: rise 360ms var(--ease-out-soft) both;
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+/* Placeholder rows while Consensus searches. */
+.scan {
+  background: linear-gradient(90deg, oklch(1 0 0 / 0.04) 30%, oklch(1 0 0 / 0.12) 50%, oklch(1 0 0 / 0.04) 70%) 0 0 / 300% 100%;
+  animation: scan 1.4s linear infinite;
+}
+@keyframes scan {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+.radar {
+  position: relative;
+}
+.radar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 1px oklch(1 0 0 / 0.35);
+  animation: ping 1.6s var(--ease-out-soft) infinite;
+}
+@keyframes ping {
+  from {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+}
+
+/* Links fade in with the card they lead to. */
+.react-flow__edge.edge-enter :is(.react-flow__edge-path, .react-flow__edge-text, .react-flow__edge-textbg) {
+  animation: fade-in 420ms var(--ease-out-soft) var(--d, 0ms) both;
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__node > :is(.card, .frame),
+  .react-flow__node > :is(.card, .frame)::after,
+  .rise,
+  .scan,
+  .radar::after,
+  .react-flow__edge * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+.react-flow__handle {
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  pointer-events: none;
+}
+.react-flow__edge-path {
+  stroke: var(--xy-edge-stroke);
+}
+.react-flow__edge.cross .react-flow__edge-path {
+  stroke-dasharray: 4 5;
+  stroke: oklch(1 0 0 / 0.16);
+}
+.react-flow__edge-textbg {
+  fill: var(--color-canvas);
+}
+.react-flow__edge-text {
+  fill: var(--color-fg-subtle);
+  font-size: 11px;
+  font-family: var(--font-sans);
+}
+.react-flow__controls {
+  box-shadow: var(--shadow-raised);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--color-raised);
+}
+.react-flow__controls-button {
+  background: var(--color-raised);
+  border: 0;
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-fg-muted);
+  width: 30px;
+  height: 30px;
+  padding: 7px;
+}
+.react-flow__controls-button:last-child {
+  border-bottom: 0;
+}
+.react-flow__controls-button:hover {
+  background: oklch(0.25 0 0);
+  color: var(--color-fg);
+}
+.react-flow__controls-button svg {
+  fill: currentColor;
+}
+.react-flow__minimap {
+  background: var(--color-surface);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow-raised);
+}
+.react-flow__attribution {
+  display: none;
+}

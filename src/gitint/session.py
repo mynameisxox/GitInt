@@ -1,0 +1,277 @@
+"""Everything explored during one GitInt run, shared by the terminal and the web view."""
+from __future__ import annotations
+
+import re
+import shutil
+import tempfile
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from .models import EntityType, Run, entity_id
+from .pivot.consensus import record_pivot, run_consensus_cmd
+from .tools import external
+
+if TYPE_CHECKING:
+    from .config import Config
+
+CONSENSUS_JOBS = 3
+ACCOUNT_JOBS = 3  # user and organization analyses: GitHub API calls only
+REPO_JOBS = 1  # a clone, then TruffleHog and Gitleaks, which use every core already
+MAX_REPOS = 100
+PR_REFS_LIMIT = 1000  # above, a repo's pull requests are left out (the terminal asks)
+_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
+
+
+@dataclass
+class Page:
+    kind: str  # repo, user, org
+    name: str
+    parent: str | None
+    run: Run
+
+
+@dataclass
+class Job:
+    target: str
+    state: str = "running"  # running, done, failed
+    found: int = 0
+    error: str = ""
+
+
+@dataclass
+class Analysis:
+    """A user, organization or repo analysis started from the web view."""
+    kind: str  # account (user or organization), repo
+    target: str
+    parent: str | None
+    state: str = "running"  # running, done, failed
+    error: str = ""
+
+
+@dataclass
+class Session:
+    """Every page visited during one GitInt run, in order, plus the Consensus
+    lookups started from the web view. Pages are added by the terminal thread and
+    read by the web server's threads: readers only take snapshots."""
+    pages: list[Page] = field(default_factory=list)
+    started: datetime = field(default_factory=datetime.now)
+    busy: str | None = None
+    pivots: Run = field(default_factory=lambda: Run(target="consensus", kind="consensus"))
+    jobs: dict[str, Job] = field(default_factory=dict)
+    analyses: dict[str, Analysis] = field(default_factory=dict)
+    config: "Config | None" = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    _slots: threading.Semaphore = field(
+        default_factory=lambda: threading.Semaphore(CONSENSUS_JOBS))
+    _account_slots: threading.Semaphore = field(
+        default_factory=lambda: threading.Semaphore(ACCOUNT_JOBS))
+    _repo_slots: threading.Semaphore = field(
+        default_factory=lambda: threading.Semaphore(REPO_JOBS))
+
+    def add(self, kind: str, name: str, run: Run, parent: str | None = None) -> None:
+        with self.lock:
+            if not any(p.run is run for p in self.pages):
+                self.pages.append(Page(kind, name, parent, run))
+
+    def merged(self) -> Run:
+        """One graph for the whole session. Runs can grow while this reads them
+        (a secret scan, a Consensus lookup), so it retries on a concurrent change."""
+        for _ in range(5):
+            try:
+                return self._merge()
+            except RuntimeError:  # dict changed size during iteration
+                continue
+        return self._merge()
+
+    def _merge(self) -> Run:
+        graph = Run(target="session", kind="session")
+        with self.lock:
+            runs = [p.run for p in list(self.pages)] + [self.pivots]
+            for run in runs:
+                for e in list(run.entities.values()):
+                    entity = graph.upsert(e.type, e.value, attrs=dict(e.attrs))
+                    for source in list(e.sources):
+                        entity.add_source(source)
+                for edge in list(run.edges):
+                    if edge.src in graph.entities and edge.dst in graph.entities:
+                        graph.link(graph.entities[edge.src], graph.entities[edge.dst], edge.rel)
+        return graph
+
+    def contributions(self) -> list[dict]:
+        """Per repo and contributor stats (they would collide in the merged graph)."""
+        out = []
+        for page in list(self.pages):
+            if page.kind != "repo":
+                continue
+            for edge in list(page.run.edges):
+                if edge.rel != "contributor":
+                    continue
+                p = page.run.entities.get(edge.dst)
+                if p is None:
+                    continue
+                out.append({"repo": page.name, "person": p.id,
+                            "commits": p.attrs.get("commit_count"),
+                            "timezones": p.attrs.get("timezones") or {},
+                            "roles": p.attrs.get("roles") or [],
+                            "first_commit": p.attrs.get("first_commit"),
+                            "last_commit": p.attrs.get("last_commit")})
+        return out
+
+    # ---- Consensus from the web view ----
+
+    def pivot_targets(self) -> dict[str, str]:
+        """Lowercased value -> value, for every email or username that can be looked up."""
+        targets = {}
+        for page in list(self.pages):
+            for e in list(page.run.entities.values()):
+                if e.type is EntityType.USERNAME or (
+                        e.type is EntityType.EMAIL and e.attrs.get("pivotable")):
+                    targets[e.value.lower()] = e.value
+        return targets
+
+    def start_consensus(self, target: str) -> Job:
+        """Look `target` up in the background; raises LookupError or RuntimeError."""
+        value = self.pivot_targets().get(target.strip().lower())
+        if value is None:
+            raise LookupError("not an email or username of this session")
+        binary = external.TOOLS["consensus"].path()
+        if not binary:
+            raise RuntimeError("Consensus is not installed. Pick Consensus lookup in "
+                               "the terminal menu once to install it.")
+        key = value.lower()
+        with self.lock:
+            job = self.jobs.get(key)
+            if job and job.state == "running":
+                return job
+            job = self.jobs[key] = Job(value)
+        threading.Thread(target=self._consensus, args=(job, binary), daemon=True).start()
+        return job
+
+    def _consensus(self, job: Job, binary: str) -> None:
+        out_dir = Path(tempfile.mkdtemp(prefix="gitint-web-"))
+        try:
+            with self._slots:
+                result = run_consensus_cmd(job.target, binary, out_dir)
+            with self.lock:
+                record_pivot(self.pivots, result)
+                job.found = len(result.accounts)
+                job.state = "done" if result.ok else "failed"
+                job.error = "" if result.ok else (result.error_tail.splitlines() or
+                                                  ["Consensus failed"])[-1]
+        except Exception as exc:  # the thread must always end the job
+            job.state, job.error = "failed", str(exc)
+        finally:
+            shutil.rmtree(out_dir, ignore_errors=True)
+
+
+    # ---- analyses from the web view ----
+
+    def analysis_targets(self) -> tuple[dict[str, str], dict[str, str]]:
+        """Accounts and repos seen in the session (lowercased -> as written): the
+        only ones the web view may have analyzed."""
+        accounts, repos = {}, {}
+        for page in list(self.pages):
+            for e in list(page.run.entities.values()):
+                login = e.attrs.get("login") if e.type is EntityType.PERSON else (
+                    e.value if e.type in (EntityType.ORG, EntityType.USERNAME) else None)
+                if login and _LOGIN.match(login):
+                    accounts[login.lower()] = login
+                elif e.type is EntityType.REPO and _REPO.match(e.value):
+                    repos[e.value.lower()] = e.value
+        return accounts, repos
+
+    def start_analysis(self, kind: str, target: str, parent: str | None) -> Analysis:
+        """Analyze an account or a repo of the session in the background, as the
+        terminal would, without its questions; raises LookupError or RuntimeError."""
+        if self.config is None:
+            raise RuntimeError("analyses are not available in this run")
+        accounts, repos = self.analysis_targets()
+        known = {"account": accounts, "repo": repos}.get(kind)
+        if known is None:
+            raise LookupError("unknown kind of analysis")
+        value = known.get(target.strip().lower())
+        if value is None:
+            raise LookupError(f"not a{'n account' if kind == 'account' else ' repo'} of this session")
+        pages = {p.name.lower(): p.name for p in list(self.pages)}
+        parent = pages.get((parent or "").lower())
+        key = f"{kind}:{value.lower()}"
+        with self.lock:
+            job = self.analyses.get(key)
+            if job and job.state == "running":
+                return job
+            job = self.analyses[key] = Analysis(kind, value, parent)
+        threading.Thread(target=self._analyze, args=(job,), daemon=True).start()
+        return job
+
+    def _analyze(self, job: Analysis) -> None:
+        try:
+            # Past the limit, a job waits for a slot; its card says "Analyzing…" meanwhile.
+            if job.kind == "account":
+                with self._account_slots:
+                    self._analyze_account(job)
+            else:
+                with self._repo_slots:
+                    self._analyze_repo(job)
+            job.state = "done"
+        except Exception as exc:  # the thread must always end the job
+            job.state, job.error = "failed", str(exc) or exc.__class__.__name__
+
+    def _analyze_account(self, job: Analysis) -> None:
+        from .collect.org import analyze_org
+        from .collect.user import analyze_user
+        from .github import GitHubAPI
+
+        api = GitHubAPI(self.config.github_token)
+        profile = api.user(job.target)
+        if profile.get("type") == "Organization":
+            run = Run(target=job.target, kind="org")
+            name = analyze_org(run, job.target, api, max_repos=MAX_REPOS)
+            self.add("org", name, run, job.parent)
+        else:
+            run = Run(target=job.target, kind="user")
+            analyze_user(run, job.target, api, max_repos=MAX_REPOS, profile=profile)
+            self.add("user", run.meta["users"][-1], run, job.parent)
+
+    def _analyze_repo(self, job: Analysis) -> None:
+        """As `gitint repo`: a light clone (no secret scan) for a repo over the size
+        limit, pull requests left out when there are too many, and the secret scan
+        only with the tools already installed."""
+        from .collect.repo import analyze_repo
+        from .github import GitHubAPI, clone_repo, count_pr_refs, parse_repo_url
+        from .scan.secrets import scan_secrets
+
+        cfg = self.config
+        api = GitHubAPI(cfg.github_token)
+        ref = parse_repo_url(job.target)
+        meta = api.repo(ref)
+        if meta.get("message") == "Not Found":
+            raise LookupError(f"repository not found: {ref.full}")
+        light = (meta.get("size") or 0) / 1024 > cfg.large_repo_mb
+        run = Run(target=ref.full, kind="repo")
+        clone = clone_repo(ref, cfg.cache_dir, light=light,
+                           include_pr_refs=count_pr_refs(ref) <= PR_REFS_LIMIT)
+        try:
+            analyze_repo(run, ref, clone, api)
+            th, gl = external.TOOLS["trufflehog"].path(), external.TOOLS["gitleaks"].path()
+            if light:
+                run.meta["secrets_skipped"] = "light clone"
+            elif not (th or gl):
+                run.meta["secrets_skipped"] = "TruffleHog and Gitleaks unavailable"
+            else:
+                scan_secrets(run, clone.path, ref.full, th, gl)
+                run.meta["secrets_scanned"] = True
+        finally:
+            shutil.rmtree(clone.path, ignore_errors=True)
+        self.add("repo", ref.full, run, job.parent)
+
+
+def page_entity_id(page: Page) -> str:
+    etype = {"repo": EntityType.REPO, "user": EntityType.PERSON, "org": EntityType.ORG}
+    return entity_id(etype[page.kind], page.name)
+
+
+SESSION = Session()

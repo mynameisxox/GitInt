@@ -19,8 +19,8 @@ Three levels (high / medium / low) per finding, with the reasons shown. Simple r
 
 ## Saving results
 
-Nothing is saved automatically; the only output is the explicit "Export session"
-(Markdown notes + graph.json). To revisit later: reopening an export in GitInt.
+Nothing is saved: results live in the terminal and the graph view while GitInt
+runs. To revisit later: an opt-in way to keep a session and reopen it in the graph view.
 
 ## More sources / pivots
 
@@ -34,13 +34,15 @@ Nothing is saved automatically; the only output is the explicit "Export session"
   `noreply@anthropic.com`, `agent@warp.dev`, CI, `*.localdomain`) the way bots
   are already flagged.
 
-## Web UI (dropped)
+## Graph view
 
-A local web UI (React, graph view, side panels) was planned, then dropped: the
-CLI menus already cover the exploration, and the session export gives the graph
-to Obsidian. If it ever comes back: never open the browser by itself (print the URL), bind to 127.0.0.1, a
-per-launch token on every request, check the Host header, fixed argv for tools.
-Reverse image search on avatars can be plain links in the CLI instead.
+Cards, Consensus and Analyze from the cards, the exploration tree. Next:
+
+- a secret scan of a user's or organization's repos from its card;
+- report what the web view started in the terminal too (its back navigation only knows the pages opened there);
+- a side panel with every fact and where it came from;
+- reverse image search on avatars, reusing Third Eye's providers;
+- search / filter (hide noreply, bots), and cross-links between pages drawn more clearly.
 
 ## SSH keys
 
