@@ -33,3 +33,23 @@ export function GitHubMark({ className }: { className?: string }) {
     </svg>
   )
 }
+
+/**
+ * The rings layout, drawn like GitInt's mark: a node in the middle, the others
+ * around it in a circle, each tied to it.
+ */
+export function RingsMark({ className }: { className?: string }) {
+  const around = Array.from({ length: 5 }, (_, i) => {
+    const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5
+    return { x: 8 + 5.8 * Math.cos(a), y: 8 + 5.8 * Math.sin(a) }
+  })
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" className={className}>
+      <path d={around.map((p) => `M8 8 ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join("")} fill="none" stroke="currentColor" strokeWidth="1.2" opacity=".6" />
+      <circle cx="8" cy="8" r="2" fill="currentColor" />
+      {around.map((p, i) => (
+        <circle key={i} cx={p.x} cy={p.y} r="1.4" fill="currentColor" />
+      ))}
+    </svg>
+  )
+}

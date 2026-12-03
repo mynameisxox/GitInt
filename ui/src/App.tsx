@@ -11,7 +11,7 @@ import {
   type Edge,
   type OnNodeDrag,
 } from "@xyflow/react"
-import { BookMarked, Building2, ChevronUp, CircleAlert, Info, LayoutDashboard, LoaderCircle, Moon, Network, Orbit, Regex, Sun, Unplug, UserRound } from "lucide-react"
+import { BookMarked, Building2, ChevronUp, CircleAlert, Info, LayoutDashboard, LoaderCircle, Moon, Network, Regex, Sun, Unplug, UserRound } from "lucide-react"
 import {
   AuthError,
   checkGrep,
@@ -29,7 +29,7 @@ import { CARD_WIDTH, layout, type Arrangement, type Point, type Size } from "./l
 import { CardView, type CardActions, type CardNode } from "./cards"
 import { useMotion } from "./motion"
 import { FloatingEdge } from "./edges"
-import { GitHubMark } from "./icons"
+import { GitHubMark, RingsMark } from "./icons"
 import * as membrane from "./membrane"
 
 const nodeTypes = { card: CardView }
@@ -560,7 +560,7 @@ function Graph() {
                 title={arrangement === "stack" ? "Arrange in rings around the first page" : "Arrange left to right"}
                 aria-label={arrangement === "stack" ? "Rings layout" : "Stacked layout"}
               >
-                {arrangement === "rings" ? <Network aria-hidden="true" strokeWidth={1.75} /> : <Orbit aria-hidden="true" strokeWidth={1.75} />}
+                {arrangement === "rings" ? <Network aria-hidden="true" strokeWidth={1.75} /> : <RingsMark />}
               </ControlButton>
             </Controls>
             <MiniMap
