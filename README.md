@@ -64,6 +64,14 @@ Contributors sit in a paged grid you can filter; **pull a card out** and it stay
 
 <img alt="Pulling a contributor out of the grid" src="docs/media/drag.gif" width="560">
 
+**Zones** sort cards out: pick *Zone* or a color at the bottom of the page and draw one. The cards inside are pinned to it and move with it; pull one out through its edge, or drop one in. Give it a title when you draw it, or click its title later; its head also changes its color or deletes it (its cards stay where they are).
+
+**Save** (top right, or Cmd/Ctrl+S) keeps the session: every page explored, the Consensus lookups, where the cards are and the zones. Every terminal menu offers it too, just above *Quit*.
+
+`gitint saves` lists them with their size, then opens one or deletes some. An opened save is the graph exactly as you left it (every card where you put it, the zones, each grid's page and filter, the view), and its first page's menu.
+
+Saves are in `~/.local/share/gitint/saves`, readable only by you: they hold what was found, secrets included.
+
 Also: a *Secrets* section on every repo card, a grep regex and the Consensus depth in *Search tools* (bottom right), a light theme (top right). The page only listens on `127.0.0.1`, needs the key in the printed link, and stops with GitInt; `--no-ui` turns it off.
 
 <details>

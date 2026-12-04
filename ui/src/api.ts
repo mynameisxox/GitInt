@@ -72,6 +72,17 @@ export interface SessionState {
   consensus: boolean
   /** Analyses can be started from this page. */
   analyze: boolean
+  /** The save this session was last written to or opened from, if any. */
+  save: SaveStatus
+}
+
+export interface SaveStatus {
+  name: string | null
+  at: string | null
+  /** Something changed since it was saved (or it never was). */
+  unsaved: boolean
+  /** The name offered for a first save. */
+  suggested: string
 }
 
 /** The per-launch token travels in the URL fragment GitInt prints. */
@@ -132,4 +143,36 @@ export async function checkGrep(pattern: string): Promise<{ ok: boolean; error: 
     body: JSON.stringify({ pattern }),
   })
   return res.ok ? res.json() : { ok: false, error: `GitInt answered ${res.status}` }
+}
+
+/** The graph view's layout as GitInt keeps it (for a reload, or a save): empty at first. */
+export async function fetchLayout(): Promise<Record<string, unknown>> {
+  const res = await fetch("/api/layout", { headers: { "X-GitInt-Token": token }, cache: "no-store" })
+  if (res.status === 401) throw new AuthError()
+  if (!res.ok) throw new Error(`GitInt answered ${res.status}`)
+  return res.json()
+}
+
+export async function postLayout(layout: unknown): Promise<void> {
+  const res = await fetch("/api/layout", {
+    method: "POST",
+    headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify(layout),
+  })
+  if (!res.ok) throw new Error(`GitInt answered ${res.status}`)
+}
+
+export class SaveExists extends Error {}
+
+/** Writes the session to a save; without a name, to the one it was saved to. */
+export async function saveSession(name: string | null, replace = false): Promise<{ name: string; size: number }> {
+  const res = await fetch("/api/save", {
+    method: "POST",
+    headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify({ name, replace }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (res.status === 409 && data.exists) throw new SaveExists(data.error)
+  if (!res.ok) throw new Error(data.error ?? `GitInt answered ${res.status}`)
+  return data
 }

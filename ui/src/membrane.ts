@@ -154,6 +154,12 @@ function draw(m: Membrane) {
   m.el.setAttribute("d", outline(m.w, m.h, still ? null : m))
   // Stretched, the film catches the light.
   const k = Math.min(1, m.amount / 40)
+  if (m.el.dataset.tone === "zone") {
+    // A zone: its own color, more of it as it stretches.
+    m.el.style.stroke = still ? "" : `color-mix(in oklab, var(--zone) ${(40 + 35 * k).toFixed(1)}%, transparent)`
+    m.el.style.fill = still ? "" : `color-mix(in oklab, var(--zone) ${(7 + 5 * k).toFixed(1)}%, transparent)`
+    return
+  }
   m.el.style.stroke = still ? "" : `color-mix(in oklab, var(--color-ink) ${(8 + 27 * k).toFixed(1)}%, transparent)`
   m.el.style.fill = still ? "" : `color-mix(in oklab, var(--color-frame), var(--color-ink) ${(1.5 * k).toFixed(2)}%)`
 }

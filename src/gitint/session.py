@@ -65,6 +65,14 @@ class Session:
     jobs: dict[str, Job] = field(default_factory=dict)
     analyses: dict[str, Analysis] = field(default_factory=dict)
     config: "Config | None" = None
+    # The graph view's layout (cards moved by hand, zones), kept here so a reload
+    # or a save finds it again. Opaque to GitInt.
+    ui: dict | None = None
+    ui_rev: int = 0
+    # The save this session was last written to or opened from.
+    save_name: str | None = None
+    saved_at: str | None = None
+    saved_fingerprint: tuple | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     _account_slots: threading.Semaphore = field(
         default_factory=lambda: threading.Semaphore(ACCOUNT_JOBS))
@@ -75,6 +83,26 @@ class Session:
         with self.lock:
             if not any(p.run is run for p in self.pages):
                 self.pages.append(Page(kind, name, parent, run))
+
+    def set_ui(self, ui: dict) -> None:
+        with self.lock:
+            if ui != self.ui:
+                self.ui = ui
+                self.ui_rev += 1
+
+    def fingerprint(self) -> tuple:
+        """Changes when something a save holds does: a page, what a run found, the layout."""
+        with self.lock:
+            runs = [p.run for p in self.pages] + [self.pivots]
+            return (len(self.pages), self.ui_rev,
+                    *((len(r.entities), len(r.edges), len(r.meta)) for r in runs))
+
+    def saved(self, name: str, at: str | None, fingerprint: tuple) -> None:
+        self.save_name, self.saved_at, self.saved_fingerprint = name, at, fingerprint
+
+    @property
+    def unsaved(self) -> bool:
+        return self.saved_fingerprint != self.fingerprint()
 
     def merged(self) -> Run:
         """One graph for the whole session. Runs can grow while this reads them

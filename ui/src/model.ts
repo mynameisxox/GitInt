@@ -117,7 +117,10 @@ export interface ListItem {
   url: string | null
   avatar: string | null
   detail: string | null
-  tag: string | null
+  /** A repo forked from another: GitHub's fork icon before its name. */
+  fork: boolean
+  /** A repo's last push, as a badge after its name. */
+  pushed: string | null
   /** Opened as a page of its own in this session. */
   opened: boolean
   target: Target
@@ -442,7 +445,8 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         url: u.attrs.profile ?? `https://github.com/${u.value}`,
         avatar: avatarOf(u.value, 48),
         detail: null,
-        tag: null,
+        fork: false,
+        pushed: null,
         opened: openedLogins.has(u.value.toLowerCase()),
         target: { kind: "account", value: u.value },
         analysis: analysisOf("account", u.value),
@@ -471,7 +475,8 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         url: r.attrs.url ?? `https://github.com/${r.value}`,
         avatar: null,
         detail: r.attrs.stars ? `★ ${fmt(r.attrs.stars)}` : null,
-        tag: r.attrs.fork ? "fork" : null,
+        fork: Boolean(r.attrs.fork),
+        pushed: r.attrs.pushed_at ? String(r.attrs.pushed_at).slice(0, 10) : null,
         opened: openedRepos.has(r.value.toLowerCase()),
         target: { kind: "repo", value: r.value },
         analysis: analysisOf("repo", r.value),

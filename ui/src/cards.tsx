@@ -39,7 +39,7 @@ import type {
 import { arcs, CARD_WIDTH, FRAME_HEADER, wideHead, type Arc } from "./layout"
 import { fmt } from "./model"
 import { outline, register, unregister } from "./membrane"
-import { ConsensusMark } from "./icons"
+import { ConsensusMark, ForkMark } from "./icons"
 import type { SearchDepth } from "./api"
 
 export interface CardActions {
@@ -529,10 +529,15 @@ function RepoRow({ item, from, actions }: { item: ListItem; from: string; action
   const inGraph = item.opened || running
   return (
     <li className="group flex h-8 items-center gap-2 rounded-lg px-1.5 hover:bg-hover focus-within:bg-hover">
-      <span className={`truncate ${item.opened ? "text-fg" : "text-fg-muted"}`} title={item.target.value}>
+      {item.fork ? (
+        <span title="Fork" className="-mr-0.5 inline-flex shrink-0">
+          <ForkMark className="size-3.5 text-fg-subtle" />
+        </span>
+      ) : null}
+      <span className={`min-w-0 truncate ${item.opened ? "text-fg" : "text-fg-muted"}`} title={item.target.value}>
         {item.label}
       </span>
-      {item.tag ? <Chip>{item.tag}</Chip> : null}
+      {item.pushed ? <Chip title="Last push">{item.pushed}</Chip> : null}
       {item.opened ? <Chip tone="strong">analyzed</Chip> : null}
       {running ? (
         <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-caption text-fg-muted" role="status">
