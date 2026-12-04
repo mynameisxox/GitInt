@@ -458,6 +458,7 @@ function Graph() {
       for (const c of n.children) visit(c, o)
     }
     for (const r of view.roots) visit(r, { x: 0, y: 0 })
+    if (fitted.current) makeRoom(targets, sizes, frames)
     final.current = targets
 
     const first = !fitted.current
@@ -498,6 +499,70 @@ function Graph() {
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature])
+
+  /** Each card's height at the last layout: one that grew may now cover another. */
+  const heights = useRef(new Map<string, number>())
+
+  /**
+   * The layout keeps its own cards apart, not from the ones pinned to a zone or
+   * moved by hand. A card that just came in (a Consensus card, a new page) or
+   * grew, and now covers another or a zone's head, moves to the nearest free place, down first,
+   * with what hangs from it; the move is kept, as if made by hand.
+   */
+  const makeRoom = (targets: Map<string, Point>, sizes: Map<string, Size>, frames: Map<string, Size>) => {
+    const GAP = 16
+    const STEP = 24
+    const sizeOf = (id: string) => frames.get(id) ?? sizes.get(id)
+    const before = heights.current
+    heights.current = new Map([...targets.keys()].map((id) => [id, sizeOf(id)?.height ?? 0]))
+    const moving = [...targets.keys()].filter((id) => {
+      if (structure.frameOf.has(id) || pins.has(id)) return false
+      const was = before.get(id)
+      return !final.current.has(id) || (was !== undefined && (sizeOf(id)?.height ?? 0) > was + 1)
+    })
+    if (!moving.length) return
+    // What hangs from a card moves with it: never in its own way.
+    const subtree = (id: string) => {
+      const out = new Set([id])
+      const stack = [...(structure.children.get(id) ?? [])]
+      while (stack.length) {
+        const c = stack.pop()!
+        if (pins.has(c) || out.has(c)) continue
+        out.add(c)
+        stack.push(...(structure.children.get(c) ?? []))
+      }
+      return out
+    }
+    for (const id of moving) {
+      const at = targets.get(id)
+      const size = sizeOf(id)
+      if (!at || !size) continue
+      const own = subtree(id)
+      const others: { x: number; y: number; w: number; h: number }[] = []
+      for (const [o, p] of targets) {
+        if (own.has(o) || structure.frameOf.has(o)) continue
+        const sz = sizeOf(o)
+        if (sz) others.push({ x: p.x, y: p.y, w: sz.width, h: sz.height })
+      }
+      // Nor over a zone's head: its title, colors and bin stay in view.
+      for (const z of zones) others.push({ x: z.x, y: z.y, w: z.width, h: ZONE_TOP })
+      const clear = (y: number) =>
+        others.every((r) => at.x + size.width + GAP <= r.x || r.x + r.w + GAP <= at.x || y + size.height + GAP <= r.y || r.y + r.h + GAP <= y)
+      if (clear(at.y)) continue
+      let dy = 0
+      for (let k = 1; k <= 120 && !dy; k++) {
+        if (clear(at.y + k * STEP)) dy = k * STEP
+        else if (clear(at.y - k * STEP)) dy = -k * STEP
+      }
+      if (!dy) continue
+      for (const c of own) {
+        const p = targets.get(c)
+        if (p) targets.set(c, { x: p.x, y: p.y + dy })
+      }
+      offsets.current.set(id, add(offsets.current.get(id) ?? { x: 0, y: 0 }, { x: 0, y: dy }))
+    }
+    persist()
+  }
 
   // ---- dragging: a card takes what hangs from it along; grid cards can be pulled out ----
 

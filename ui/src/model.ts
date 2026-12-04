@@ -71,7 +71,8 @@ export interface PersonCard {
   bot: boolean
   contributions: ContributionInfo[]
   facts: [string, string][]
-  orgs: string[]
+  /** Its organizations, as rows: analyze one, open it on GitHub. */
+  orgs: ListItem[]
   usernames: Ident[]
   emails: Ident[]
   /** Its analysis started from the page, if any. */
@@ -342,7 +343,18 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       bot: !login && emails.length > 0 && emails.every((m) => !m.pivotable),
       contributions: contribs,
       facts,
-      orgs: linked(e.id, "member_of").map((o) => o.value),
+      orgs: linked(e.id, "member_of").map((o) => ({
+        key: o.id,
+        label: o.value,
+        url: o.attrs.url ?? `https://github.com/${o.value}`,
+        avatar: o.attrs.avatar_url ?? avatarOf(o.value, 40),
+        detail: null,
+        fork: false,
+        pushed: null,
+        opened: openedLogins.has(o.value.toLowerCase()),
+        target: { kind: "account" as const, value: o.value },
+        analysis: analysisOf("account", o.value),
+      })),
       usernames,
       emails,
       analysis: login && !pageIds.has(e.id) ? analysisOf("account", login) : null,

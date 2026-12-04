@@ -359,19 +359,11 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
       <Facts facts={card.facts} />
       {card.orgs.length ? (
         <Section label="Organizations" count={card.orgs.length}>
-          <div className="flex flex-wrap gap-1">
+          <ul className="-mx-1.5">
             {card.orgs.map((o) => (
-              <a
-                key={o}
-                href={`https://github.com/${o}`}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="press nodrag inline-flex h-5 items-center rounded-md bg-ink/[0.06] px-1.5 text-caption font-medium text-fg-muted hover:bg-ink/[0.12] hover:text-fg"
-              >
-                {o}
-              </a>
+              <RepoRow key={o.key} item={o} from={card.login ?? card.from} actions={actions} />
             ))}
-          </div>
+          </ul>
         </Section>
       ) : null}
       <Idents usernames={card.usernames} emails={card.emails} actions={actions} />
@@ -520,15 +512,18 @@ function List({ card, actions }: { card: ListCard; actions: CardActions }) {
 }
 
 /**
- * A repo of the list. Its language and stars give way, on hover or keyboard
- * focus, to what can be done with it: analyze it (or show its card), open it on GitHub.
+ * A repo of a list, or an organization of a user. What it shows gives way, on
+ * hover or keyboard focus, to what can be done with it: analyze it (or show its
+ * card), open it on GitHub.
  */
-function RepoRow({ item, from, actions }: { item: ListItem; from: string; actions: CardActions }) {
+function RepoRow({ item, from, actions }: { item: ListItem; from: string | null; actions: CardActions }) {
   const low = item.target.value.toLowerCase()
+  const cardIds = item.target.kind === "repo" ? [`repo:${low}`] : [`org:${low}`, `person:${low}`]
   const running = item.analysis?.state === "running"
   const inGraph = item.opened || running
   return (
     <li className="group flex h-8 items-center gap-2 rounded-lg px-1.5 hover:bg-hover focus-within:bg-hover">
+      {item.avatar ? <img src={item.avatar} alt="" loading="lazy" className="size-5 shrink-0 rounded-[5px] bg-surface" /> : null}
       {item.fork ? (
         <span title="Fork" className="-mr-0.5 inline-flex shrink-0">
           <ForkMark className="size-3.5 text-fg-subtle" />
@@ -553,7 +548,7 @@ function RepoRow({ item, from, actions }: { item: ListItem; from: string; action
         {inGraph ? (
           <button
             type="button"
-            onClick={() => actions.focus([`repo:${low}`])}
+            onClick={() => actions.focus(cardIds)}
             className="press nodrag inline-flex h-6 items-center rounded-md px-2 text-caption font-medium text-fg-muted hover:bg-ink/[0.08] hover:text-fg"
           >
             Show card

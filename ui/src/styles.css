@@ -501,9 +501,13 @@
     stroke 200ms var(--ease-out-soft),
     fill 200ms var(--ease-out-soft);
 }
-.zone.drop .membrane path {
+/* A card over it, or the zone itself moved or resized: it lights up. */
+.zone:is(.drop, .active) .membrane path {
   fill: color-mix(in oklab, var(--zone) 12%, transparent);
   stroke: color-mix(in oklab, var(--zone) 75%, transparent);
+}
+/* Only a card about to be dropped in gets the dashed outline. */
+.zone.drop .membrane path {
   stroke-dasharray: 6 5;
 }
 .zone.taken .membrane path {
