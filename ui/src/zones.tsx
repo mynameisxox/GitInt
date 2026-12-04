@@ -40,7 +40,11 @@ const MIN_W = 200
 const MIN_H = 120
 /** Around the cards it holds: a zone can't be made smaller than them. */
 const PAD = 16
-export const ZONE_HEAD = 40
+/** Its head: the title row, as far in from the top as from the side (see .zone-head). */
+export const ZONE_HEAD = 44
+/** Where its cards may start: under its head (title, colors, bin), and in from its edges. */
+export const ZONE_TOP = ZONE_HEAD
+export const ZONE_INSET = PAD
 
 export function isZoneColor(c: unknown): c is ZoneColor {
   return ZONE_COLORS.some((z) => z.id === c)
@@ -229,7 +233,7 @@ function ZoneView({
       let y2 = start.y + start.height
       if (edge.includes("w")) x1 = Math.min(x1 + dx, x2 - MIN_W, content ? content.x - PAD : Infinity)
       if (edge.includes("e")) x2 = Math.max(x2 + dx, x1 + MIN_W, content ? content.x + content.width + PAD : -Infinity)
-      if (edge.includes("n")) y1 = Math.min(y1 + dy, y2 - MIN_H, content ? content.y - ZONE_HEAD : Infinity)
+      if (edge.includes("n")) y1 = Math.min(y1 + dy, y2 - MIN_H, content ? content.y - ZONE_TOP : Infinity)
       if (edge.includes("s")) y2 = Math.max(y2 + dy, y1 + MIN_H, content ? content.y + content.height + PAD : -Infinity)
       return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }
     }
@@ -266,7 +270,7 @@ function ZoneView({
               if (e.detail === 0) onEditing(zone.id)
             }}
             title="Drag to move the zone, click to rename it"
-            className={`zone-title min-w-0 truncate rounded-md px-1.5 py-0.5 text-left ${zone.title ? "" : "untitled"}`}
+            className={`zone-title min-w-0 truncate text-left ${zone.title ? "" : "untitled"}`}
           >
             {zone.title || "Add a title"}
           </button>
@@ -280,7 +284,7 @@ function ZoneView({
               aria-pressed={zone.color === c.id}
               title={c.name}
               onClick={() => on.color(zone.id, c.id)}
-              className="press grid size-6 place-items-center rounded-md hover:bg-hover"
+              className="press grid size-7 place-items-center rounded-[10px] hover:bg-hover"
             >
               <span data-zone={c.id} className={`swatch size-3 ${zone.color === c.id ? "on" : ""}`} />
             </button>
@@ -291,7 +295,7 @@ function ZoneView({
             aria-label="Delete zone"
             title="Delete zone (its cards stay where they are)"
             onClick={() => on.remove(zone.id)}
-            className="press grid size-6 place-items-center rounded-md text-fg-subtle hover:bg-hover hover:text-danger"
+            className="press grid size-7 place-items-center rounded-[10px] text-fg-subtle hover:bg-hover hover:text-danger"
           >
             <Trash2 aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
           </button>
@@ -327,7 +331,7 @@ function TitleInput({ value, onDone }: { value: string; onDone: (title: string |
       onBlur={() => finish(text.trim())}
       placeholder="Title"
       aria-label="Zone title"
-      className="zone-title-input nodrag min-w-0 flex-1 rounded-md px-1.5 py-0.5 outline-none"
+      className="zone-title-input nodrag min-w-0 flex-1 outline-none"
     />
   )
 }

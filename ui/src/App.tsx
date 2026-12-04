@@ -56,7 +56,7 @@ import { useMotion } from "./motion"
 import { FloatingEdge } from "./edges"
 import { GitHubMark, RingsMark } from "./icons"
 import * as membrane from "./membrane"
-import { DrawZone, isZoneColor, ZoneBar, zoneAt, ZoneLayer, type Live, type Rect, type Zone, type ZoneColor, type ZoneHandlers } from "./zones"
+import { DrawZone, isZoneColor, ZONE_INSET, ZONE_TOP, ZoneBar, zoneAt, ZoneLayer, type Live, type Rect, type Zone, type ZoneColor, type ZoneHandlers } from "./zones"
 
 const nodeTypes = { card: CardView }
 const edgeTypes = { float: FloatingEdge }
@@ -472,6 +472,11 @@ function Graph() {
         if (savedViewport.current) flow.setViewport(savedViewport.current)
         else frameStart(flow, targets, sizes, pagesNow, arrangement)
         savedViewport.current = null
+        // Zones from before their cards kept clear of the head: fitted now that the cards have their size.
+        setZones((zs) => {
+          const fitted = zs.map(fitZone)
+          return JSON.stringify(fitted) === JSON.stringify(zs) ? zs : fitted
+        })
         return
       }
       if (pagesNow.length > lastPages.current) {
@@ -599,7 +604,28 @@ function Graph() {
 
   /** Pins a card to a zone, there (out of any other). */
   const pinTo = (zone: string, id: string, at: Point) => {
-    setZones((zs) => zs.map((z) => (z.id === zone ? { ...z, members: { ...z.members, [id]: sub(at, z) } } : { ...z, members: without(z.members, [id]) })))
+    setZones((zs) => zs.map((z) => (z.id === zone ? fitZone({ ...z, members: { ...z.members, [id]: sub(at, z) } }) : { ...z, members: without(z.members, [id]) })))
+  }
+  /**
+   * Its cards under its head and in from its edges: a card in the way moves (it
+   * glides there), and the zone grows if it has to, so its title, colors and bin
+   * always show.
+   */
+  const fitZone = (z: Zone): Zone => {
+    let width = z.width
+    let height = z.height
+    const members: Record<string, Point> = {}
+    for (const [id, p] of Object.entries(z.members)) {
+      const n = flow.getNode(id)
+      const w = n?.measured?.width ?? n?.width ?? CARD_WIDTH
+      const h = n?.measured?.height ?? n?.height ?? 120
+      const q = { x: Math.max(p.x, ZONE_INSET), y: Math.max(p.y, ZONE_TOP) }
+      members[id] = q
+      if (!n) continue
+      width = Math.max(width, q.x + w + ZONE_INSET)
+      height = Math.max(height, q.y + h + ZONE_INSET)
+    }
+    return { ...z, width, height, members }
   }
   /** Unpins cards; they stay where they are, as if moved there by hand. */
   const unpin = (ids: string[], at: (id: string) => Point | undefined) => {
@@ -750,7 +776,7 @@ function Graph() {
       if (c.x >= rect.x && c.x <= rect.x + rect.width && c.y >= rect.y && c.y <= rect.y + rect.height) members[nid] = sub(at, rect)
     }
     const ids = Object.keys(members)
-    setZones((zs) => [...zs.map((z) => ({ ...z, members: without(z.members, ids) })), { id, ...rect, color: zoneColor, title: "", members }])
+    setZones((zs) => [...zs.map((z) => ({ ...z, members: without(z.members, ids) })), fitZone({ id, ...rect, color: zoneColor, title: "", members })])
     setDrawing(false)
     setEditingZone(id)
     if (ids.length) flashZone(id)
@@ -786,7 +812,7 @@ function Graph() {
         const f = final.current.get(c)
         if (f) final.current.set(c, { x: f.x + dx, y: f.y + dy })
       }
-      setZones((zs) => zs.map((z) => (z.id === id ? { ...z, x: z.x + dx, y: z.y + dy } : z)))
+      setZones((zs) => zs.map((z) => (z.id === id ? fitZone({ ...z, x: z.x + dx, y: z.y + dy }) : z)))
     },
     resize: (id, rect) => setLive({ id, rect }),
     resizeEnd: (id, rect) => {
