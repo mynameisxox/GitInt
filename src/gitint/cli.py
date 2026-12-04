@@ -359,6 +359,142 @@ def _org_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
     return True
 
 
+def _pick_save(prompt: str) -> str | None:
+    import questionary
+    from . import saves
+
+    found = saves.list_saves()
+    if not found:
+        console.print("No saves yet. [dim]Save a session from its menu or from the graph view.[/]")
+        return None
+    width = max(len(s.name) for s in found)
+    try:
+        picked = _ask(questionary.select, prompt, choices=[
+            questionary.Choice(f"{s.name:<{width}}  {_save_pages(s.pages)}", s.name) for s in found
+        ] + [questionary.Choice("Back", "__back")])
+    except KeyboardInterrupt:
+        return None
+    return None if picked in (None, "__back") else picked
+
+
+def _open_save(name: str) -> bool:
+    """Back to a saved session: its pages, and the graph view as it was left (the
+    cards where they were, the zones, the view). Its first page's menu follows."""
+    from . import saves
+
+    if SESSION.pages:
+        console.print("[red]A session is already open in this run.[/]")
+        return False
+    try:
+        saves.load(name, SESSION)
+    except (LookupError, ValueError) as exc:
+        console.print(f"[red]{exc}[/]")
+        return False
+    if not SESSION.pages:
+        console.print(f"[yellow]{name} has no pages.[/]")
+        return False
+    cfg = Config.load()
+    _start_ui(False, cfg)
+    console.print(f"[cyan]Opened[/] {name} — {_save_pages([p.name for p in SESSION.pages])}")
+    api = _api(cfg)
+    try:
+        first = SESSION.pages[0]
+        if first.kind == "repo":
+            _print_repo(first.run, first.name)
+            _repo_menu(cfg, api, first.run, first.name, live=False)
+        elif first.kind == "org":
+            _print_org(first.run, first.name)
+            _org_menu(cfg, api, first.run, first.name, live=False)
+        else:
+            _print_user(first.run, first.name)
+            _user_menu(cfg, api, first.run, first.name, live=False)
+    finally:
+        api.close()
+    return True
+
+
+def _save_pages(pages: list[str]) -> str:
+    if not pages:
+        return "no pages"
+    more = len(pages) - 1
+    return pages[0] + (f" + {more} page{'s' if more > 1 else ''}" if more else "")
+
+
+def _save_date(at: str | None) -> str:
+    from datetime import datetime
+    if not at:
+        return "—"
+    try:
+        return datetime.fromisoformat(at).astimezone().strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return at
+
+
+@app.command("saves", cls=_Command, short_help="Saved sessions and their size: open or delete them.")
+def saves_():
+    """Lists the sessions saved in ~/.local/share/gitint/saves, the latest first,
+    with the size each takes, then offers to open one (its graph view as it was
+    left, its first page's menu) or delete some. Saves hold everything found,
+    secrets included: keep them to yourself.
+    """
+    import sys
+    import questionary
+    from . import saves
+
+    found = saves.list_saves()
+    if not found:
+        console.print("No saves yet. [dim]Save a session from its menu or from the graph view.[/]")
+        return
+    table = Table(box=None, header_style="dim", pad_edge=False)
+    table.add_column("save", no_wrap=True)
+    table.add_column("pages")
+    table.add_column("saved", no_wrap=True, style="dim")
+    table.add_column("size", justify="right", no_wrap=True)
+    for s in found:
+        table.add_row(s.name, _save_pages(s.pages), _save_date(s.saved_at), saves.human_size(s.size))
+    console.print()
+    console.print(table)
+    console.print(f"\n[dim]{len(found)} save{'s' if len(found) > 1 else ''}, "
+                  f"{saves.human_size(sum(s.size for s in found))} in {saves.saves_dir()}[/]")
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    console.print()
+    try:
+        action = _ask(questionary.select, "What next?", choices=[
+            questionary.Choice("Open a save", "open"),
+            questionary.Choice("Delete saves", "delete"),
+            questionary.Choice("Quit", "quit"),
+        ])
+        if action == "open":
+            name = _pick_save("Which save to open?")
+            if name:
+                _open_save(name)
+        elif action == "delete":
+            width = max(len(s.name) for s in found)
+            picked = _ask(questionary.checkbox,
+                          "Which saves to delete? (space to select, enter to confirm)",
+                          choices=[questionary.Choice(
+                              f"{s.name:<{width}}  {saves.human_size(s.size):>8}  {_save_pages(s.pages)}", s)
+                              for s in found])
+            _delete_saves(picked or [])
+    except KeyboardInterrupt:
+        return
+
+
+def _delete_saves(picked: list) -> None:
+    from . import saves
+
+    if not picked:
+        return
+    size = saves.human_size(sum(s.size for s in picked))
+    names = ", ".join(s.name for s in picked)
+    if not _confirm(f"Delete {names} ({size})? This can't be undone.", default=False):
+        return
+    for s in picked:
+        saves.delete(s.name)
+    console.print(f"[green]Deleted[/] {names} ({size} freed)")
+
+
 CLEAN_HELP = "Delete all cloned repositories from the cache"
 
 
@@ -523,9 +659,9 @@ def _offer_pivots(cfg: Config, run: Run, live: bool) -> None:
 
 
 def _run_menu(name: str, parent: str | None, build, redraw=None) -> None:
-    """Loop over `build()` -> [(label, action)]. A lone action at the top level runs
-    directly; otherwise a menu shows the actions plus Go back / Quit. An action that
-    returns True went to another page: this page is shown again before its menu."""
+    """Loop over `build()` -> [(label, action)]: a menu of the actions, then Save
+    session, then Go back / Quit. An action that returns True went to another
+    page: this page is shown again before its menu."""
     import sys
     import questionary
 
@@ -533,12 +669,8 @@ def _run_menu(name: str, parent: str | None, build, redraw=None) -> None:
         return
     while True:
         items = build()
-        if not items:
-            return
-        if parent is None and len(items) == 1:
-            _run_action(items[0][1])
-            return
         choices = [questionary.Choice(label, i) for i, (label, _) in enumerate(items)]
+        choices.append(questionary.Choice(_save_label(), "save"))
         choices.append(questionary.Choice(f"Go back to {parent}" if parent else "Quit", "quit"))
         console.print()
         try:
@@ -549,8 +681,34 @@ def _run_menu(name: str, parent: str | None, build, redraw=None) -> None:
             return
         if picked in (None, "quit"):
             return
+        if picked == "save":
+            _run_action(_save_session)
+            continue
         if _run_action(items[picked][1]) and redraw:
             redraw()
+
+
+def _save_label() -> str:
+    if not SESSION.save_name:
+        return "Save session"
+    return f"Save session ({SESSION.save_name}{'' if SESSION.unsaved else ', up to date'})"
+
+
+def _save_session() -> bool:
+    """Write everything explored, and the graph view's layout, to a save."""
+    import questionary
+    from . import saves
+
+    current = SESSION.save_name
+    name = _ask(questionary.text, "Save as:", default=current or saves.default_name(SESSION),
+                validate=lambda v: saves.name_problem(v.strip()) or True).strip()
+    if name != current and saves.path_of(name).exists() and not _ask(
+            questionary.confirm, f"A save named {name} already exists. Replace it?", default=False):
+        return False
+    path = saves.save(SESSION, name)
+    console.print(f"[green]✓[/] Saved as [bold]{name}[/] ({saves.human_size(path.stat().st_size)}) "
+                  "[dim]— reopen it from[/] gitint saves")
+    return False
 
 
 def _run_action(action) -> bool:

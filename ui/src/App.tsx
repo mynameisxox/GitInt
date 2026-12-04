@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
+  Background,
+  BackgroundVariant,
   MiniMap,
   Panel,
   ReactFlow,
@@ -13,6 +15,7 @@ import {
 import {
   BookMarked,
   Building2,
+  Check,
   ChevronUp,
   CircleAlert,
   Info,
@@ -24,6 +27,7 @@ import {
   Network,
   Plus,
   Regex,
+  Save,
   Sun,
   Unplug,
   UserRound,
@@ -31,12 +35,17 @@ import {
 import {
   AuthError,
   checkGrep,
+  fetchLayout,
   fetchState,
+  postLayout,
+  SaveExists,
+  saveSession,
   startAnalysis,
   startConsensus,
   token,
   type Analysis,
   type Page,
+  type SaveStatus,
   type SearchDepth,
   type SessionState,
 } from "./api"
@@ -47,6 +56,7 @@ import { useMotion } from "./motion"
 import { FloatingEdge } from "./edges"
 import { GitHubMark, RingsMark } from "./icons"
 import * as membrane from "./membrane"
+import { DrawZone, isZoneColor, ZoneBar, zoneAt, ZoneLayer, type Live, type Rect, type Zone, type ZoneColor, type ZoneHandlers } from "./zones"
 
 const nodeTypes = { card: CardView }
 const edgeTypes = { float: FloatingEdge }
@@ -138,6 +148,75 @@ function structureOf(view: View | null, arrangement: Arrangement): Structure {
 const add = (a: Point, b?: Point): Point => (b ? { x: a.x + b.x, y: a.y + b.y } : a)
 const sub = (a: Point, b: Point): Point => ({ x: a.x - b.x, y: a.y - b.y })
 
+/** One layout's placement by hand: what Tidy up forgets. */
+interface Placement {
+  offsets: Map<string, Point>
+  detached: Map<string, Point>
+  pulled: Set<string>
+  viewport: Viewport
+}
+
+/** The layout as GitInt keeps it, for a reload or a save. */
+interface SavedLayout {
+  v: 1
+  arrangement: Arrangement
+  layouts: Partial<Record<Arrangement, { offsets: [string, Point][]; detached: [string, Point][]; pulled: string[]; viewport: Viewport }>>
+  zones: Zone[]
+  /** Each grid's page and filter. */
+  grids?: { pages: [string, number][]; filters: [string, string][] }
+}
+
+const isPoint = (p: unknown): p is Point => !!p && typeof (p as Point).x === "number" && typeof (p as Point).y === "number"
+
+/** A layout GitInt handed back, checked: anything odd in it is left out. */
+function readLayout(
+  raw: unknown,
+): { arrangement: Arrangement; layouts: Map<Arrangement, Placement>; zones: Zone[]; pages: Map<string, number>; filters: Map<string, string> } | null {
+  const l = raw as Partial<SavedLayout> | null
+  if (!l || l.v !== 1) return null
+  const layouts = new Map<Arrangement, Placement>()
+  for (const a of ["stack", "rings"] as const) {
+    const p = l.layouts?.[a]
+    if (!p) continue
+    const pairs = (xs: unknown) => (Array.isArray(xs) ? xs.filter((x): x is [string, Point] => Array.isArray(x) && typeof x[0] === "string" && isPoint(x[1])) : [])
+    const v = p.viewport
+    layouts.set(a, {
+      offsets: new Map(pairs(p.offsets)),
+      detached: new Map(pairs(p.detached)),
+      pulled: new Set(Array.isArray(p.pulled) ? p.pulled.filter((x) => typeof x === "string") : []),
+      viewport: v && isPoint(v) && typeof v.zoom === "number" ? v : { x: 0, y: 0, zoom: 1 },
+    })
+  }
+  const zones = (Array.isArray(l.zones) ? l.zones : [])
+    .filter((z) => z && typeof z.id === "string" && isPoint(z) && typeof z.width === "number" && typeof z.height === "number")
+    .map((z) => ({
+      id: z.id,
+      x: z.x,
+      y: z.y,
+      width: z.width,
+      height: z.height,
+      color: isZoneColor(z.color) ? z.color : "gray",
+      title: typeof z.title === "string" ? z.title : "",
+      members: Object.fromEntries(Object.entries(z.members ?? {}).filter(([, p]) => isPoint(p))),
+    }))
+  const entries = <T,>(xs: unknown, ok: (v: unknown) => v is T) =>
+    Array.isArray(xs) ? xs.filter((x): x is [string, T] => Array.isArray(x) && typeof x[0] === "string" && ok(x[1])) : []
+  return {
+    arrangement: l.arrangement === "rings" ? "rings" : "stack",
+    layouts,
+    zones,
+    pages: new Map(entries(l.grids?.pages, (v): v is number => typeof v === "number" && v >= 0)),
+    filters: new Map(entries(l.grids?.filters, (v): v is string => typeof v === "string")),
+  }
+}
+
+const without = (members: Record<string, Point>, ids: string[]) => {
+  if (!ids.some((id) => id in members)) return members
+  const next = { ...members }
+  for (const id of ids) delete next[id]
+  return next
+}
+
 function Graph() {
   const { state, error, refresh } = useSession()
   const [pages, setPages] = useState<Map<string, number>>(new Map())
@@ -182,6 +261,27 @@ function Graph() {
     return () => clearTimeout(id)
   }, [grep.on, grep.pattern])
   const activeGrep = grep.on && grep.pattern && grep.check.ok ? grep.pattern : null
+  /** Zones drawn on the canvas, and the cards pinned to each. */
+  const [zones, setZones] = useState<Zone[]>([])
+  /** A zone being moved or resized, drawn there until let go. */
+  const [live, setLive] = useState<Live | null>(null)
+  const [editingZone, setEditingZone] = useState<string | null>(null)
+  /** The zone a dragged card would be dropped in, and the one that just took one. */
+  const [dropZone, setDropZone] = useState<string | null>(null)
+  const [takenZone, setTakenZone] = useState<string | null>(null)
+  const [drawing, setDrawing] = useState(false)
+  const [zoneColor, setZoneColor] = useState<ZoneColor>(() => {
+    const saved = localStorage.getItem("gitint.zoneColor")
+    return isZoneColor(saved) ? saved : "blue"
+  })
+  useEffect(() => localStorage.setItem("gitint.zoneColor", zoneColor), [zoneColor])
+  /** Cards pinned to a zone, where they are. */
+  const pins = useMemo(() => {
+    const m = new Map<string, { zone: string; at: Point }>()
+    for (const z of zones) for (const [id, rel] of Object.entries(z.members)) m.set(id, { zone: z.id, at: { x: z.x + rel.x, y: z.y + rel.y } })
+    return m
+  }, [zones])
+  const pinsKey = useMemo(() => [...pins].map(([id, p]) => `${id}@${p.at.x.toFixed(1)},${p.at.y.toFixed(1)}`).join(";"), [pins])
   const [theme, setTheme] = useState<"dark" | "light">(() => (document.documentElement.dataset.theme === "light" ? "light" : "dark"))
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -283,6 +383,9 @@ function Graph() {
   const offsets = useRef(new Map<string, Point>())
   /** Where each card was last sent: grids and drops are measured against it. */
   const final = useRef(new Map<string, Point>())
+  /** The layout's own place of each card, and the moves it inherits from above: to turn a pin back into a move. */
+  const layoutAt = useRef(new Map<string, Point>())
+  const inherited = useRef(new Map<string, Point>())
 
   useEffect(() => {
     if (!view) return
@@ -303,7 +406,7 @@ function Graph() {
 
   const signature = useMemo(() => {
     let ready = true
-    const parts: string[] = [structure.key, String(version)]
+    const parts: string[] = [structure.key, String(version), pinsKey]
     const byId = new Map(nodes.map((n) => [n.id, n]))
     for (const id of structure.ids) {
       const n = byId.get(id)
@@ -313,7 +416,7 @@ function Graph() {
       parts.push(`${id}:${n.measured?.height ?? 0}`)
     }
     return ready && structure.ids.length ? parts.join(",") : null
-  }, [nodes, structure, version])
+  }, [nodes, structure, version, pinsKey])
 
   const sizeSeen = useRef(new Map<string, Set<number>>())
   const settled = useRef(new Map<string, number>())
@@ -342,10 +445,14 @@ function Graph() {
     }
     if (next.size !== pageSizes.size || [...next].some(([id, n]) => pageSizes.get(id) !== n)) setPageSizes(next)
 
-    // The layout's places plus the moves made by hand, inherited down the tree.
+    // The layout's places plus the moves made by hand, inherited down the tree. A
+    // card pinned to a zone is where the zone holds it, and what hangs from it follows.
     const targets = new Map<string, Point>()
+    layoutAt.current = positions
     const visit = (n: TreeNode, acc: Point) => {
-      const o = add(acc, offsets.current.get(n.id))
+      inherited.current.set(n.id, acc)
+      const pin = pins.get(n.id)
+      const o = pin ? sub(pin.at, positions.get(n.id)!) : add(acc, offsets.current.get(n.id))
       targets.set(n.id, add(positions.get(n.id)!, o))
       for (const g of n.grid ?? []) targets.set(g, add(positions.get(g)!, o))
       for (const c of n.children) visit(c, o)
@@ -361,7 +468,10 @@ function Graph() {
       if (first) {
         fitted.current = true
         lastPages.current = pagesNow.length
-        frameStart(flow, targets, sizes, pagesNow, arrangement)
+        // As it was left, if GitInt kept it (a reload, an opened save).
+        if (savedViewport.current) flow.setViewport(savedViewport.current)
+        else frameStart(flow, targets, sizes, pagesNow, arrangement)
+        savedViewport.current = null
         return
       }
       if (pagesNow.length > lastPages.current) {
@@ -395,6 +505,11 @@ function Graph() {
     home: string | null
     outside: boolean
     over: boolean
+    /** The zone it is pinned to, and how it stands with it: inside, held by its outline, or free. */
+    zone: string | null
+    hold: membrane.Hold
+    /** The zone it would be dropped in. */
+    target: string | null
   } | null>(null)
 
   const frameRect = (frameId: string) => {
@@ -414,11 +529,13 @@ function Graph() {
     return p.x >= r.x - margin && p.x <= r.x + r.width + margin && p.y >= r.y - margin && p.y <= r.y + r.height + margin
   }
 
+  /** What hangs from a card and moves with it: not the cards pinned to a zone, which stay in it. */
   const descendants = (id: string) => {
     const out: string[] = []
     const stack = [...(structure.children.get(id) ?? [])]
     while (stack.length) {
       const c = stack.pop()!
+      if (pins.has(c)) continue
       out.push(c)
       stack.push(...(structure.children.get(c) ?? []))
     }
@@ -434,7 +551,8 @@ function Graph() {
     const frame = structure.frameOf.get(node.id) ?? null
     const parent = structure.parent.get(node.id)
     const home = (detached.has(node.id) || pulled.has(node.id)) && parent ? `frame:${parent}:contributors` : null
-    drag.current = { id: node.id, start: { ...node.position }, followers, frame, home, outside: false, over: false }
+    const zone = frame ? null : (pins.get(node.id)?.zone ?? null)
+    drag.current = { id: node.id, start: { ...node.position }, followers, frame, home, outside: false, over: false, zone, hold: "inside", target: null }
     motion.hold([node.id, ...followers.keys()])
     motion.lift(node.id, true)
   }
@@ -464,6 +582,41 @@ function Graph() {
         motion.toggle(d.home, "dropzone", over)
       }
     }
+    if (d.zone) {
+      // Its zone's outline holds it on its way out, as a grid's does.
+      const z = zones.find((x) => x.id === d.zone)
+      const n = flow.getNode(node.id)
+      if (z) d.hold = membrane.track(z.id, z, { ...node.position, width: n?.measured?.width ?? CARD_WIDTH, height: n?.measured?.height ?? 120 })
+    }
+    // Out of its grid or its zone, over another zone: it would be dropped in it.
+    const free = (!d.frame || d.outside) && (!d.zone || d.hold === "free") && !(d.home && d.over)
+    const target = free ? (zoneAt(zones, c, d.zone)?.id ?? null) : null
+    if (target !== d.target) {
+      d.target = target
+      setDropZone(target)
+    }
+  }
+
+  /** Pins a card to a zone, there (out of any other). */
+  const pinTo = (zone: string, id: string, at: Point) => {
+    setZones((zs) => zs.map((z) => (z.id === zone ? { ...z, members: { ...z.members, [id]: sub(at, z) } } : { ...z, members: without(z.members, [id]) })))
+  }
+  /** Unpins cards; they stay where they are, as if moved there by hand. */
+  const unpin = (ids: string[], at: (id: string) => Point | undefined) => {
+    for (const id of ids) {
+      const p = at(id)
+      const base = layoutAt.current.get(id)
+      const inh = inherited.current.get(id)
+      if (p && base && inh) offsets.current.set(id, sub(sub(p, base), inh))
+    }
+    setZones((zs) => zs.map((z) => ({ ...z, members: without(z.members, ids) })))
+  }
+  const takenTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const flashZone = (id: string) => {
+    setTakenZone(null)
+    requestAnimationFrame(() => setTakenZone(id))
+    clearTimeout(takenTimer.current)
+    takenTimer.current = setTimeout(() => setTakenZone(null), 700)
   }
 
   const onNodeDragStop: OnNodeDrag<CardNode> = (_, node) => {
@@ -474,6 +627,15 @@ function Graph() {
     motion.release()
     const delta = sub(node.position, d.start)
     if (d.home) motion.toggle(d.home, "dropzone", false)
+    setDropZone(null)
+    persist()
+    const moved = () => {
+      for (const id of [node.id, ...d.followers.keys()]) {
+        const f = final.current.get(id)
+        if (f) final.current.set(id, add(f, delta))
+      }
+    }
+    const target = d.target
 
     if (d.frame) {
       // Let go while still held: the outline pulls it back into the grid.
@@ -484,6 +646,11 @@ function Graph() {
         // Out of the grid: it stays where it was dropped, linked to its repo.
         offsets.current.delete(node.id)
         setDetached((m) => new Map(m).set(node.id, sub(node.position, repoAt)))
+        // Dropped in a zone: pinned to it.
+        if (target) {
+          pinTo(target, node.id, node.position)
+          flashZone(target)
+        }
       } else {
         motion.settle(node.id, final.current.get(node.id) ?? d.start)
       }
@@ -492,6 +659,7 @@ function Graph() {
     if (d.home && d.over) {
       // Dropped back on its grid: it takes its place among the others again.
       offsets.current.delete(node.id)
+      if (pins.has(node.id)) setZones((zs) => zs.map((z) => ({ ...z, members: without(z.members, [node.id]) })))
       setDetached((m) => {
         const next = new Map(m)
         next.delete(node.id)
@@ -503,6 +671,26 @@ function Graph() {
         return next
       })
       motion.flash(d.home, "taken", 600)
+      return
+    }
+    if (d.zone && d.hold === "held") {
+      // Let go while its zone still held it: back in, where it was.
+      membrane.letGo(d.zone)
+      for (const id of [node.id, ...d.followers.keys()]) motion.settle(id, final.current.get(id) ?? d.start)
+      return
+    }
+    if (target) {
+      // Dropped in a zone: pinned to it, there.
+      pinTo(target, node.id, node.position)
+      flashZone(target)
+      moved()
+      return
+    }
+    if (d.zone) {
+      if (d.hold === "free") unpin([node.id], () => node.position)
+      // Moved within its zone: pinned there.
+      else pinTo(d.zone, node.id, node.position)
+      moved()
       return
     }
     const o = offsets.current.get(node.id) ?? { x: 0, y: 0 }
@@ -519,10 +707,11 @@ function Graph() {
     if (detached.size) setPulled((m) => new Set([...m, ...detached.keys()]))
     setDetached(new Map())
     setVersion((v) => v + 1)
+    persist()
   }
 
   /** Each layout's placement by hand and view, kept while the other one is shown. */
-  const kept = useRef(new Map<Arrangement, { offsets: Map<string, Point>; detached: Map<string, Point>; pulled: Set<string>; viewport: Viewport }>())
+  const kept = useRef(new Map<Arrangement, Placement>())
 
   /** To the other layout, as it was left: only Tidy up puts every card back in place. */
   const switchArrangement = () => {
@@ -542,6 +731,174 @@ function Graph() {
       setDetached(new Map())
     }
     setArrangement(next)
+  }
+
+  // ---- zones ----
+
+  const createZone = (rect: Rect) => {
+    const id = `zone:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+    // The cards whose middle is inside: pinned to it (out of any other zone).
+    const members: Record<string, Point> = {}
+    for (const nid of structure.ids) {
+      if (structure.frameOf.has(nid)) continue
+      const n = flow.getNode(nid)
+      if (!n) continue
+      const at = final.current.get(nid) ?? n.position
+      const w = n.measured?.width ?? n.width ?? CARD_WIDTH
+      const h = n.measured?.height ?? n.height ?? 120
+      const c = { x: at.x + w / 2, y: at.y + h / 2 }
+      if (c.x >= rect.x && c.x <= rect.x + rect.width && c.y >= rect.y && c.y <= rect.y + rect.height) members[nid] = sub(at, rect)
+    }
+    const ids = Object.keys(members)
+    setZones((zs) => [...zs.map((z) => ({ ...z, members: without(z.members, ids) })), { id, ...rect, color: zoneColor, title: "", members }])
+    setDrawing(false)
+    setEditingZone(id)
+    if (ids.length) flashZone(id)
+  }
+
+  /** The cards a zone carries along: its own, and what hangs from them. */
+  const zoneDrag = useRef<Map<string, Point> | null>(null)
+  const zoneOn: ZoneHandlers = {
+    dragStart: (id) => {
+      const z = zones.find((x) => x.id === id)
+      if (!z) return
+      const starts = new Map<string, Point>()
+      for (const m of Object.keys(z.members))
+        for (const c of [m, ...descendants(m)]) {
+          const n = flow.getNode(c)
+          if (n) starts.set(c, { ...n.position })
+        }
+      zoneDrag.current = starts
+      motion.hold([...starts.keys()])
+    },
+    drag: (id, dx, dy) => {
+      setLive({ id, dx, dy })
+      const starts = zoneDrag.current
+      if (starts) motion.move(new Map([...starts].map(([c, p]) => [c, { x: p.x + dx, y: p.y + dy }])))
+    },
+    dragEnd: (id, dx, dy) => {
+      const starts = zoneDrag.current
+      zoneDrag.current = null
+      motion.release()
+      setLive(null)
+      if (!dx && !dy) return
+      for (const c of starts?.keys() ?? []) {
+        const f = final.current.get(c)
+        if (f) final.current.set(c, { x: f.x + dx, y: f.y + dy })
+      }
+      setZones((zs) => zs.map((z) => (z.id === id ? { ...z, x: z.x + dx, y: z.y + dy } : z)))
+    },
+    resize: (id, rect) => setLive({ id, rect }),
+    resizeEnd: (id, rect) => {
+      setLive(null)
+      // Its cards stay where they are: their place from its corner changes with it.
+      setZones((zs) =>
+        zs.map((z) =>
+          z.id !== id
+            ? z
+            : {
+                ...z,
+                ...rect,
+                members: Object.fromEntries(Object.entries(z.members).map(([m, p]) => [m, { x: p.x + z.x - rect.x, y: p.y + z.y - rect.y }])),
+              },
+        ),
+      )
+    },
+    content: (id) => {
+      const z = zones.find((x) => x.id === id)
+      if (!z) return null
+      let x1 = Infinity
+      let y1 = Infinity
+      let x2 = -Infinity
+      let y2 = -Infinity
+      for (const [m, p] of Object.entries(z.members)) {
+        const n = flow.getNode(m)
+        if (!n) continue
+        const w = n.measured?.width ?? n.width ?? CARD_WIDTH
+        const h = n.measured?.height ?? n.height ?? 120
+        x1 = Math.min(x1, z.x + p.x)
+        y1 = Math.min(y1, z.y + p.y)
+        x2 = Math.max(x2, z.x + p.x + w)
+        y2 = Math.max(y2, z.y + p.y + h)
+      }
+      return x1 === Infinity ? null : { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }
+    },
+    title: (id, title) => setZones((zs) => zs.map((z) => (z.id === id ? { ...z, title } : z))),
+    color: (id, color) => setZones((zs) => zs.map((z) => (z.id === id ? { ...z, color } : z))),
+    remove: (id) => {
+      const z = zones.find((x) => x.id === id)
+      if (!z) return
+      // Its cards stay where they are.
+      unpin(Object.keys(z.members), (m) => (z.members[m] ? add(z, z.members[m]) : undefined))
+      setZones((zs) => zs.filter((x) => x.id !== id))
+      if (editingZone === id) setEditingZone(null)
+    },
+  }
+
+  // ---- the layout, kept by GitInt: a reload finds it again, a save holds it ----
+
+  /** Restored from GitInt before the first layout: undefined until asked. */
+  const [restored, setRestored] = useState(!token)
+  const savedViewport = useRef<Viewport | null>(null)
+  useEffect(() => {
+    if (!token) return
+    let gone = false
+    fetchLayout()
+      .then((raw) => {
+        const l = gone ? null : readLayout(raw)
+        if (!l) return
+        const cur = l.layouts.get(l.arrangement)
+        offsets.current = new Map(cur?.offsets ?? [])
+        setDetached(new Map(cur?.detached ?? []))
+        setPulled(new Set(cur?.pulled ?? []))
+        savedViewport.current = cur?.viewport ?? null
+        for (const [a, p] of l.layouts) if (a !== l.arrangement) kept.current.set(a, p)
+        setArrangement(l.arrangement)
+        setZones(l.zones)
+        setPages(l.pages)
+        setFilters(l.filters)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!gone) setRestored(true)
+      })
+    return () => {
+      gone = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const latest = useRef({ arrangement, detached, pulled, zones, pages, filters })
+  latest.current = { arrangement, detached, pulled, zones, pages, filters }
+  const layoutNow = (): SavedLayout => {
+    const { arrangement: a, detached: det, pulled: pul, zones: zs, pages: pg, filters: fl } = latest.current
+    const pack = (p: Placement) => ({ offsets: [...p.offsets], detached: [...p.detached], pulled: [...p.pulled], viewport: p.viewport })
+    const layouts: SavedLayout["layouts"] = {}
+    for (const [k, p] of kept.current) layouts[k] = pack(p)
+    layouts[a] = pack({ offsets: offsets.current, detached: det, pulled: pul, viewport: flow.getViewport() })
+    return { v: 1, arrangement: a, layouts, zones: zs, grids: { pages: [...pg], filters: [...fl] } }
+  }
+  const persistTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  /** Sends the layout to GitInt a moment after the last change (once the first layout is done). */
+  const persist = () => {
+    if (!fitted.current) return
+    clearTimeout(persistTimer.current)
+    persistTimer.current = setTimeout(() => postLayout(layoutNow()).catch(() => {}), 500)
+  }
+  const flushLayout = async () => {
+    clearTimeout(persistTimer.current)
+    if (fitted.current) await postLayout(layoutNow()).catch(() => {})
+  }
+  useEffect(() => {
+    persist()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zones, detached, pulled, arrangement, pages, filters])
+
+  const save = async (name: string | null, replace: boolean) => {
+    await flushLayout()
+    const saved = await saveSession(name, replace)
+    refresh()
+    setToast(`Saved as ${saved.name}. Open it again from: gitint saves`)
   }
 
   const edges = useMemo(
@@ -565,11 +922,12 @@ function Graph() {
         onPage={focus}
         theme={theme}
         onTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        onSave={save}
       />
       <main className="relative min-h-0 flex-1">
         {error === "auth" ? (
           <Empty title="Open the link printed by GitInt" body="This page needs the link with its key, shown at the top of every page in the terminal." />
-        ) : !state ? (
+        ) : !state || !restored ? (
           <Empty title="Connecting to GitInt…" />
         ) : !state.pages.length ? (
           <Empty
@@ -589,6 +947,7 @@ function Graph() {
             onNodeDragStop={onNodeDragStop}
             onNodeMouseEnter={(_, n) => setHovered(n.id)}
             onNodeMouseLeave={() => setHovered(null)}
+            onMoveEnd={() => persist()}
             nodesConnectable={false}
             elementsSelectable={false}
             nodeDragThreshold={4}
@@ -599,6 +958,12 @@ function Graph() {
             zoomOnDoubleClick={false}
             proOptions={{ hideAttribution: true }}
           >
+            <Background variant={BackgroundVariant.Dots} gap={20} size={1.3} />
+            <ZoneLayer zones={zones} live={live} editing={editingZone} onEditing={setEditingZone} drop={dropZone} taken={takenZone} on={zoneOn} />
+            {drawing ? <DrawZone color={zoneColor} onDraw={createZone} onCancel={() => setDrawing(false)} /> : null}
+            <Panel position="bottom-center">
+              <ZoneBar armed={drawing} color={zoneColor} onArm={setDrawing} onColor={setZoneColor} />
+            </Panel>
             <Panel position="bottom-left">
               <div role="toolbar" aria-label="View" aria-orientation="vertical" className="flex flex-col rounded-[10px] bg-raised shadow-raised">
                 <MapButton title="Zoom in" body="Closer to the cards" onClick={() => flow.zoomIn({ duration: 200 })}>
@@ -643,7 +1008,7 @@ function Graph() {
           </ReactFlow>
         )}
         {toast ? (
-          <div role="alert" className="absolute bottom-5 left-1/2 max-w-md -translate-x-1/2 rounded-xl bg-raised px-4 py-2.5 text-ui text-fg shadow-overlay">
+          <div role="alert" className="absolute bottom-24 left-1/2 max-w-md -translate-x-1/2 rounded-xl bg-raised px-4 py-2.5 text-ui text-fg shadow-overlay">
             {toast}
           </div>
         ) : null}
@@ -915,6 +1280,152 @@ function DepthSwitch({ depth, onDepth }: { depth: SearchDepth; onDepth: (d: Sear
   )
 }
 
+/**
+ * Saves the session: everything explored, the layout and the zones. The first
+ * time it asks for a name; then it saves to that one. Cmd/Ctrl+S too.
+ */
+function SaveButton({ status, onSave }: { status: SaveStatus; onSave: (name: string | null, replace: boolean) => Promise<void> }) {
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState("")
+  const [error, setError] = useState("")
+  const [exists, setExists] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+
+  const run = async (n: string | null, replace: boolean) => {
+    setBusy(true)
+    setError("")
+    try {
+      await onSave(n, replace)
+      setOpen(false)
+      setExists(false)
+    } catch (e) {
+      if (e instanceof SaveExists) setExists(true)
+      setError(e instanceof Error ? e.message : String(e))
+      setOpen(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const start = () => {
+    if (busy) return
+    if (status.name) {
+      run(null, false)
+      return
+    }
+    setName(status.suggested)
+    setError("")
+    setExists(false)
+    setOpen((v) => !v)
+  }
+  const startRef = useRef(start)
+  startRef.current = start
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault()
+        startRef.current()
+      }
+    }
+    addEventListener("keydown", key)
+    return () => removeEventListener("keydown", key)
+  }, [])
+  useEffect(() => {
+    if (!open) return
+    const away = (e: PointerEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false)
+    }
+    addEventListener("pointerdown", away)
+    return () => removeEventListener("pointerdown", away)
+  }, [open])
+
+  const saved = Boolean(status.name) && !status.unsaved
+  const mac = navigator.platform.toLowerCase().includes("mac")
+  const shortcut = mac ? "⌘S" : "Ctrl+S"
+  return (
+    <div ref={box} className="relative">
+      <button
+        type="button"
+        onClick={start}
+        aria-expanded={status.name ? undefined : open}
+        title={
+          saved
+            ? `Saved as ${status.name}. Open it again from: gitint saves`
+            : status.name
+              ? `Save to ${status.name} (${shortcut})`
+              : `Save this session (${shortcut})`
+        }
+        className={`press flex h-7 items-center gap-1.5 rounded-lg px-2 text-ui font-medium hover:bg-hover hover:text-fg ${
+          saved ? "text-fg-subtle" : "text-fg-muted"
+        }`}
+      >
+        {busy ? (
+          <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin-slow" />
+        ) : saved ? (
+          <Check aria-hidden="true" className="size-3.5" strokeWidth={2} />
+        ) : (
+          <Save aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
+        )}
+        {saved ? "Saved" : "Save"}
+      </button>
+      {open ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            run(name.trim(), exists)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setOpen(false)
+          }}
+          className="rise absolute top-full right-0 z-30 mt-2 w-80 rounded-xl bg-raised p-3 text-left shadow-overlay"
+        >
+          <p className="text-ui font-semibold text-fg">Save this session</p>
+          <p className="mt-0.5 text-caption text-pretty text-fg-subtle">
+            Every page explored, where the cards are and the zones. It holds what was found, secrets included.
+          </p>
+          <div className="mt-2.5 flex gap-1.5">
+            <input
+              autoFocus
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value)
+                setExists(false)
+                setError("")
+              }}
+              onFocus={(e) => e.target.select()}
+              aria-label="Name of the save"
+              aria-invalid={Boolean(error)}
+              spellCheck={false}
+              maxLength={64}
+              className={`h-8 min-w-0 flex-1 rounded-lg bg-ink/[0.05] px-2.5 font-mono text-caption text-fg outline-none focus:bg-ink/[0.08] ${
+                error ? "ring-1 ring-danger/60" : ""
+              }`}
+            />
+            <button
+              type="submit"
+              disabled={busy || !name.trim()}
+              className={`press h-8 shrink-0 rounded-lg px-3 text-ui font-medium disabled:opacity-50 ${
+                exists ? "bg-danger text-white" : "bg-solid text-on-solid hover:bg-solid-hover"
+              }`}
+            >
+              {exists ? "Replace" : "Save"}
+            </button>
+          </div>
+          {error ? (
+            <p role="alert" className="mt-1.5 text-caption text-danger">
+              {error}
+            </p>
+          ) : (
+            <p className="mt-1.5 text-caption text-fg-subtle">
+              Open it again from <code className="font-mono text-fg-muted">gitint saves</code>
+            </p>
+          )}
+        </form>
+      ) : null}
+    </div>
+  )
+}
+
 const PAGE_ICONS = { repo: BookMarked, user: UserRound, org: Building2 }
 
 function TopBar({
@@ -923,12 +1434,14 @@ function TopBar({
   onPage,
   theme,
   onTheme,
+  onSave,
 }: {
   state: SessionState | null
   error: string | null
   onPage: (p: Page) => void
   theme: "dark" | "light"
   onTheme: () => void
+  onSave: (name: string | null, replace: boolean) => Promise<void>
 }) {
   const start = state?.pages[0]
   const StartIcon = PAGE_ICONS[start?.kind ?? "user"]
@@ -972,6 +1485,7 @@ function TopBar({
             GitInt has stopped
           </span>
         ) : null}
+        {state?.save && state.pages.length ? <SaveButton status={state.save} onSave={onSave} /> : null}
         <button
           type="button"
           onClick={onTheme}

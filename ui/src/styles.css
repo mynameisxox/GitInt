@@ -94,6 +94,50 @@
   --elev-lift: 0 0 0 1px oklch(0 0 0 / 0.08), 0 20px 44px -16px oklch(0 0 0 / 0.18);
 }
 
+:root[data-theme="light"] .react-flow {
+  --xy-background-pattern-color: oklch(0 0 0 / 0.14);
+}
+
+/* Zone colors: one hue each, a little lighter on the dark canvas. */
+[data-zone="gray"] {
+  --zone: oklch(0.72 0 0);
+}
+[data-zone="blue"] {
+  --zone: oklch(0.72 0.12 250);
+}
+[data-zone="green"] {
+  --zone: oklch(0.74 0.12 155);
+}
+[data-zone="yellow"] {
+  --zone: oklch(0.82 0.12 90);
+}
+[data-zone="red"] {
+  --zone: oklch(0.7 0.14 25);
+}
+[data-zone="purple"] {
+  --zone: oklch(0.72 0.12 300);
+}
+:root[data-theme="light"] {
+  [data-zone="gray"] {
+    --zone: oklch(0.56 0 0);
+  }
+  [data-zone="blue"] {
+    --zone: oklch(0.58 0.14 250);
+  }
+  [data-zone="green"] {
+    --zone: oklch(0.6 0.13 155);
+  }
+  [data-zone="yellow"] {
+    --zone: oklch(0.72 0.14 85);
+  }
+  [data-zone="red"] {
+    --zone: oklch(0.58 0.17 25);
+  }
+  [data-zone="purple"] {
+    --zone: oklch(0.56 0.14 300);
+  }
+}
+
 @layer base {
   html,
   body,
@@ -151,6 +195,8 @@
 
 .react-flow {
   --xy-background-color: var(--color-canvas);
+  /* The canvas's dots: barely there. */
+  --xy-background-pattern-color: oklch(1 0 0 / 0.085);
   --xy-edge-stroke: color-mix(in oklab, var(--color-ink) 20%, transparent);
   --xy-edge-stroke-width: 1.25;
   --xy-handle-background-color: transparent;
@@ -424,4 +470,169 @@
 }
 .react-flow__attribution {
   display: none;
+}
+
+/* ---- zones: under the links and the cards, panned and zoomed with them ---- */
+
+.zones {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.zone {
+  position: absolute;
+  left: 0;
+  top: 0;
+  /* Only its head and its edges take the pointer: the canvas still pans through it. */
+  pointer-events: none;
+}
+.zone .membrane {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.zone .membrane path {
+  fill: color-mix(in oklab, var(--zone) 7%, transparent);
+  stroke: color-mix(in oklab, var(--zone) 40%, transparent);
+  stroke-width: 1.25;
+  transition:
+    stroke 200ms var(--ease-out-soft),
+    fill 200ms var(--ease-out-soft);
+}
+.zone.drop .membrane path {
+  fill: color-mix(in oklab, var(--zone) 12%, transparent);
+  stroke: color-mix(in oklab, var(--zone) 75%, transparent);
+  stroke-dasharray: 6 5;
+}
+.zone.taken .membrane path {
+  animation: zone-take 700ms var(--ease-out-soft);
+}
+@keyframes zone-take {
+  30% {
+    fill: color-mix(in oklab, var(--zone) 14%, transparent);
+    stroke: var(--zone);
+  }
+}
+.zone-head {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 10px;
+  pointer-events: auto;
+  cursor: grab;
+}
+.zone-head:active {
+  cursor: grabbing;
+}
+.zone-title,
+.zone-title-input {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: color-mix(in oklab, var(--zone) 72%, var(--color-fg));
+}
+.zone-title:hover {
+  background: color-mix(in oklab, var(--zone) 12%, transparent);
+}
+.zone-title.untitled {
+  font-weight: 500;
+  color: color-mix(in oklab, var(--zone) 55%, transparent);
+  opacity: 0;
+  transition: opacity 150ms var(--ease-out-soft);
+}
+.zone-title-input {
+  background: color-mix(in oklab, var(--zone) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--zone) 45%, transparent);
+}
+.zone-title-input::placeholder {
+  color: color-mix(in oklab, var(--zone) 50%, transparent);
+}
+/* The colors and the bin show on hover, the title's placeholder too. */
+.zone-tools {
+  opacity: 0;
+  transition: opacity 150ms var(--ease-out-soft);
+}
+.zone-head:hover :is(.zone-tools, .zone-title.untitled),
+.zone-head:focus-within :is(.zone-tools, .zone-title.untitled) {
+  opacity: 1;
+}
+.zone-edge {
+  position: absolute;
+  pointer-events: auto;
+}
+.zone-edge:is(.n, .s) {
+  left: 12px;
+  right: 12px;
+  height: 10px;
+  cursor: ns-resize;
+}
+.zone-edge:is(.e, .w) {
+  top: 12px;
+  bottom: 12px;
+  width: 10px;
+  cursor: ew-resize;
+}
+.zone-edge.n {
+  top: -5px;
+}
+.zone-edge.s {
+  bottom: -5px;
+}
+.zone-edge.e {
+  right: -5px;
+}
+.zone-edge.w {
+  left: -5px;
+}
+.zone-edge:is(.ne, .se, .sw, .nw) {
+  width: 16px;
+  height: 16px;
+}
+.zone-edge.ne {
+  top: -6px;
+  right: -6px;
+  cursor: nesw-resize;
+}
+.zone-edge.sw {
+  bottom: -6px;
+  left: -6px;
+  cursor: nesw-resize;
+}
+.zone-edge.se {
+  bottom: -6px;
+  right: -6px;
+  cursor: nwse-resize;
+}
+.zone-edge.nw {
+  top: -6px;
+  left: -6px;
+  cursor: nwse-resize;
+}
+/* While drawing one. */
+.zone-sketch {
+  background: color-mix(in oklab, var(--zone) 9%, transparent);
+  border: 1.25px dashed color-mix(in oklab, var(--zone) 70%, transparent);
+}
+.swatch {
+  display: block;
+  border-radius: 999px;
+  background: var(--zone);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-ink) 12%, transparent);
+  transition: box-shadow 150ms var(--ease-out-soft);
+}
+.swatch.on {
+  box-shadow:
+    0 0 0 2px var(--color-raised),
+    0 0 0 3.5px var(--zone);
+}
+@media (prefers-reduced-motion: reduce) {
+  .zone .membrane path {
+    animation: none !important;
+    transition: none !important;
+  }
 }

@@ -20,6 +20,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .. import saves
 from ..models import EntityType
 from ..session import Session, grep_problem, page_entity_id
 from ..tools import external
@@ -27,6 +28,8 @@ from ..tools import external
 STATIC = Path(__file__).parent / "static"
 PORTS = range(7878, 7888)
 _DROPPED_ATTRS = {"armored"}  # full GPG key blocks: large, and not shown
+_MAX_BODY = 4096
+_MAX_LAYOUT = 4 * 1024 * 1024  # the graph view's layout: every card moved, every zone
 _CSP = ("default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; "
         "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 
@@ -55,6 +58,9 @@ def state(session: Session) -> dict:
         "analyze": session.config is not None,
         "busy": session.busy,
         "consensus": bool(external.TOOLS["consensus"].path()),
+        "save": {"name": session.save_name, "at": session.saved_at,
+                 "unsaved": session.unsaved,
+                 "suggested": session.save_name or saves.default_name(session)},
     }
 
 
@@ -103,6 +109,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._send(HTTPStatus.FORBIDDEN, b"bad host", "text/plain")
         path = self.path.split("?", 1)[0]
+        if path == "/api/layout":
+            if not self._token_ok():
+                return self._json(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
+            return self._json(HTTPStatus.OK, self.server.session.ui or {})
         if path == "/api/state":
             if not self._token_ok():
                 return self._json(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
@@ -121,11 +131,18 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.FORBIDDEN, b"bad host", "text/plain")
         if not self._token_ok():
             return self._json(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
-        if self.path not in ("/api/consensus", "/api/analyze", "/api/grep"):
+        if self.path not in ("/api/consensus", "/api/analyze", "/api/grep", "/api/layout",
+                             "/api/save"):
             return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+        limit = _MAX_LAYOUT if self.path == "/api/layout" else _MAX_BODY
         try:
-            length = min(int(self.headers.get("Content-Length") or 0), 4096)
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > limit:
+                self.close_connection = True  # its body is left unread
+                return self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "too large"})
             body = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
             target = str(body.get("target") or "")
             kind = str(body.get("kind") or "")
             parent = str(body.get("parent") or "") or None
@@ -134,6 +151,12 @@ class _Handler(BaseHTTPRequestHandler):
         except (ValueError, AttributeError):
             return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
         session = self.server.session
+        if self.path == "/api/layout":  # where the cards and zones are, for a reload or a save
+            session.set_ui(body)
+            return self._json(HTTPStatus.OK, {"ok": True})
+        if self.path == "/api/save":
+            return self._save(session, str(body.get("name") or "").strip(),
+                              bool(body.get("replace")))
         if self.path == "/api/grep":  # is this regex usable? nothing runs
             problem = grep_problem(str(body.get("pattern") or ""))
             return self._json(HTTPStatus.OK, {"ok": problem is None, "error": problem or ""})
@@ -145,6 +168,21 @@ class _Handler(BaseHTTPRequestHandler):
         except RuntimeError as exc:
             return self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
         return self._json(HTTPStatus.ACCEPTED, asdict(job))
+
+    def _save(self, session: Session, name: str, replace: bool):
+        name = name or session.save_name or saves.default_name(session)
+        problem = saves.name_problem(name)
+        if problem:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": problem})
+        if name != session.save_name and saves.path_of(name).exists() and not replace:
+            return self._json(HTTPStatus.CONFLICT,
+                              {"error": f"A save named {name} already exists.", "exists": True})
+        try:
+            path = saves.save(session, name)
+        except OSError as exc:
+            return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+        return self._json(HTTPStatus.OK, {"name": name, "path": str(path),
+                                          "size": path.stat().st_size})
 
     def _static(self, path: str):
         name = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
