@@ -5,18 +5,34 @@
  * username row leaves at that row's height, on the side facing its card.
  */
 import { BaseEdge, getBezierPath, Position, useInternalNode, type EdgeProps, type InternalNode } from "@xyflow/react"
+import { arcs, type Arc } from "./layout"
 
 function box(n: InternalNode) {
   const { x, y } = n.internals.positionAbsolute
   const w = n.measured.width ?? n.width ?? 0
   const h = n.measured.height ?? n.height ?? 0
-  return { x, y, w, h, cx: x + w / 2, cy: y + h / 2 }
+  const card = (n.data as { card?: { kind: string; round?: boolean } }).card
+  const arc = card?.kind === "frame" && card.round ? arcs.get(n.id) : undefined
+  return { x, y, w, h, cx: x + w / 2, cy: y + h / 2, arc }
 }
 
 /** Where the line between the two centers crosses this card's border, and which side that is. */
-function exit(from: ReturnType<typeof box>, to: ReturnType<typeof box>) {
+function exit(from: Omit<ReturnType<typeof box>, "arc"> & { arc?: Arc }, to: { cx: number; cy: number }) {
   const dx = to.cx - from.cx
   const dy = to.cy - from.cy
+  const a = from.arc
+  if (a) {
+    // An arc: from the middle of its inside or outside edge, whichever faces the other card.
+    const sx = from.w / a.width
+    const sy = from.h / a.height
+    const c = { x: from.x + a.cx * sx, y: from.y + a.cy * sy }
+    const mid = (a.from + a.to) / 2
+    const u = { x: Math.cos(mid), y: Math.sin(mid) }
+    const rho = Math.hypot(to.cx - c.x, to.cy - c.y) < (a.inner + a.outer) / 2 ? a.inner : a.outer
+    const out = rho === a.outer ? 1 : -1
+    const side = Math.abs(u.x) > Math.abs(u.y) ? (u.x * out > 0 ? Position.Right : Position.Left) : u.y * out > 0 ? Position.Bottom : Position.Top
+    return { x: c.x + u.x * rho * sx, y: c.y + u.y * rho * sy, side }
+  }
   const sx = dx ? from.w / 2 / Math.abs(dx) : Infinity
   const sy = dy ? from.h / 2 / Math.abs(dy) : Infinity
   if (sx < sy) return { x: from.cx + Math.sign(dx) * (from.w / 2), y: from.cy + dy * sx, side: dx > 0 ? Position.Right : Position.Left }
@@ -47,8 +63,10 @@ export function FloatingEdge({
   if (!s || !t) return null
   const a = box(s)
   const b = box(t)
-  const p = fromRow(a, b, s, sourceHandleId) ?? exit(a, b)
-  const q = exit(b, { ...a, cx: p.x, cy: p.y })
+  // Toward an arc: toward the middle of its edge, not the middle of its box (off the arc).
+  const aim = b.arc ? exit(b, a) : null
+  const p = fromRow(a, b, s, sourceHandleId) ?? exit(a, aim ? { cx: aim.x, cy: aim.y } : b)
+  const q = exit(b, { cx: p.x, cy: p.y })
   const [path, labelX, labelY] = getBezierPath({
     sourceX: p.x,
     sourceY: p.y,

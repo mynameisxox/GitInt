@@ -165,6 +165,8 @@ export interface FrameCard {
   page: number
   pages: number
   query: string
+  /** Rings: drawn as a circle, its cards inside. */
+  round: boolean
 }
 
 /** What Consensus found for one email or username, hanging from its row. */
@@ -186,6 +188,9 @@ export interface TreeNode {
   /** Frames only: the cards laid out in a grid inside, and the grid's width. */
   grid?: string[]
   columns?: number
+  /** Frames only: how many cards the grid has to show over all its pages, and how many before a filter. */
+  gridCount?: number
+  gridTotal?: number
   /** Pulled out of a grid by hand: placed where it was dropped, not in the column. */
   free?: boolean
 }
@@ -202,6 +207,8 @@ export interface ViewOptions {
   pulled: Set<string>
   /** Contributors per page of a grid, when the layout decides it (rings: the room on the ring). */
   pageSizes?: Map<string, number>
+  /** Rings: grids are drawn as circles. */
+  round?: boolean
   /** Analyses clicked but not reported by GitInt yet, by "account:login" or "repo:owner/name". */
   analyzing: Map<string, { kind: Analysis["kind"]; target: string; parent: string | null }>
 }
@@ -538,10 +545,13 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
           page: at,
           pages,
           query: opts.filters.get(frameId) ?? "",
+          round: Boolean(opts.round),
         })
         const frame = place(frameId, node)
         frame.grid = shown
         frame.columns = columnsFor(Math.min(loose.length, PAGE_SIZE))
+        frame.gridCount = matching.length
+        frame.gridTotal = loose.length
         for (const id of shown) {
           nodes.set(id, { id, children: [] })
           parents.set(id, frameId)

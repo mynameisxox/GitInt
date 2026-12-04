@@ -35,6 +35,8 @@ const FX_MS = 1100
  * every card making room for it move together, in one stroke. */
 const ESCAPE_MS = 820
 const MOVE_MS = 560
+/** Above every other card: dragged, or on its way somewhere. */
+const TOP = 100000
 
 const easeOut = (k: number) => 1 - (1 - k) ** 3
 const easeInOut = (k: number) => (k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2)
@@ -70,10 +72,17 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
     raised: new Set<string>(),
     /** Cards being dragged, drawn above the others too. */
     top: new Set<string>(),
+    /** Cards that came in after the first layout: each above the ones before it. */
+    order: new Map<string, number>(),
+    nextZ: 2,
     /** When the cards now moving will all have landed. */
     busyUntil: 0,
     raf: 0,
   }).current
+
+  /** Grids under their cards; a card that came in later above the ones before it; dragged or travelling, above all. */
+  const zOf = (n: CardNode) =>
+    r.top.has(n.id) || r.raised.has(n.id) ? TOP : n.data.card.kind === "frame" ? 0 : (r.order.get(n.id) ?? 1)
 
   const className = (id: string) => [r.placed.has(id) ? "placed" : "unplaced", ...(r.fx.get(id) ?? [])].join(" ")
   const styleOf = (id: string): CSSProperties | undefined =>
@@ -124,7 +133,7 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
             ...n,
             ...(p ? { position: p } : {}),
             ...(s ? { width: s.width, height: s.height } : {}),
-            ...(down ? { zIndex: n.data.card.kind === "frame" ? 0 : 1, className: className(n.id) } : {}),
+            ...(down ? { zIndex: zOf(n), className: className(n.id) } : {}),
           }
         }),
       )
@@ -200,9 +209,8 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
         const before = new Map(prev.map((n) => [n.id, n]))
         const out: CardNode[] = ids.map((id) => {
           const n = make(id, before.get(id))
-          // Kept in front while dragged or leaving a grid, whatever the session says meanwhile.
-          const front = r.top.has(id) || r.raised.has(id)
-          return { ...n, ...(front ? { zIndex: 1000 } : {}), className: className(id), style: styleOf(id) }
+          // Kept in front while dragged or on its way, whatever the session says meanwhile.
+          return { ...n, zIndex: zOf(n), className: className(id), style: styleOf(id) }
         })
         for (const n of prev)
           if (!r.ids.has(n.id) && r.leaving.has(n.id)) {
@@ -297,6 +305,9 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
           direct.set(id, from)
           born.set(id, d)
           enter(id, "spawn", d)
+          // On its way out it passes over the cards around, never under them; it stays above the older ones.
+          r.order.set(id, r.nextZ++)
+          r.raised.add(id)
           tween(id, { from, to, dur: 720, delay: d, ease: back(0.9) })
           continue
         }
@@ -336,7 +347,7 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
             ...n,
             ...(p ? { position: p } : {}),
             ...(f && (!animating || !n.width) ? { width: f.width, height: f.height } : {}),
-            ...(r.raised.has(n.id) ? { zIndex: 1000 } : {}),
+            zIndex: zOf(n),
             className: className(n.id),
             style: styleOf(n.id),
           }
@@ -385,11 +396,7 @@ export function useMotion(nodes: CardNode[], setNodes: SetNodes, tree: Tree) {
       setFx(id, "lifted", on)
       if (on) r.top.add(id)
       else r.top.delete(id)
-      setNodes((prev) =>
-        prev.map((n) =>
-          n.id === id ? { ...n, zIndex: on ? 1000 : n.data.card.kind === "frame" ? 0 : 1, className: className(id), style: styleOf(id) } : n,
-        ),
-      )
+      setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, zIndex: zOf(n), className: className(id), style: styleOf(id) } : n)))
     },
     /** A one-off effect: removed, then added again on the next frame so it replays. */
     flash: flashFx,

@@ -25,7 +25,7 @@ import {
   type SessionState,
 } from "./api"
 import { buildView, fmt, type TreeNode, type View } from "./model"
-import { CARD_WIDTH, layout, type Arrangement, type Point, type Size } from "./layout"
+import { arcs, CARD_WIDTH, layout, onArc, type Arrangement, type Point, type Size } from "./layout"
 import { CardView, type CardActions, type CardNode } from "./cards"
 import { useMotion } from "./motion"
 import { FloatingEdge } from "./edges"
@@ -92,8 +92,6 @@ function structureOf(view: View | null, arrangement: Arrangement): Structure {
       s.parent.set(g, n.id)
       s.frameOf.set(g, n.id)
       s.depth.set(g, depth + 1)
-      // Rings: a grid's cards stand along an arc, tied to its header by faint links.
-      if (arrangement === "rings") s.edges.push({ id: `${n.id}->${g}`, source: n.id, target: g, type: "float", className: "member" })
     }
     if (parent) {
       s.parent.set(n.id, parent.id)
@@ -175,7 +173,7 @@ function Graph() {
   const flow = useReactFlow()
 
   const view: View | null = useMemo(
-    () => (state ? buildView(state, { pages, filters, pending, analyzing, detached: new Set(detached.keys()), pulled, pageSizes: arrangement === "rings" ? pageSizes : undefined }) : null),
+    () => (state ? buildView(state, { pages, filters, pending, analyzing, detached: new Set(detached.keys()), pulled, pageSizes: arrangement === "rings" ? pageSizes : undefined, round: arrangement === "rings" }) : null),
     [state, pages, filters, pending, analyzing, detached, pulled, pageSizes, arrangement],
   )
   const structure = useMemo(() => structureOf(view, arrangement), [view, arrangement])
@@ -303,6 +301,7 @@ function Graph() {
   }, [nodes, structure, version])
 
   const sizeSeen = useRef(new Map<string, Set<number>>())
+  const settled = useRef(new Map<string, number>())
   const lastPages = useRef(0)
   const fitted = useRef(false)
 
@@ -312,10 +311,21 @@ function Graph() {
     for (const n of nodes) if (n.measured?.width) sizes.set(n.id, { width: n.measured.width, height: n.measured.height! })
     const { positions, frames, pageSizes: fit } = layout(view.roots, (id) => sizes.get(id), (id) => detached.get(id), arrangement)
     // A grid's page as long as its arc: it settles in a step or two, never back and forth.
-    if ([...fit].some(([id, n]) => pageSizes.get(id) !== n && !sizeSeen.current.get(id)?.has(n))) {
-      for (const [id, n] of fit) sizeSeen.current.set(id, new Set([...(sizeSeen.current.get(id) ?? []), n]))
-      setPageSizes(fit)
+    // Per filter: another filter, another grid to settle; back to a filter, back to its size.
+    const seenKey = (id: string) => `${id}|${filters.get(id) ?? ""}`
+    const next = new Map<string, number>()
+    for (const [id, n] of fit) {
+      const key = seenKey(id)
+      const seen = sizeSeen.current.get(key) ?? new Set<number>()
+      // A size not seen yet for it: take it. One seen before: back and forth, keep the one it settled on.
+      if (!seen.has(n)) {
+        seen.add(n)
+        sizeSeen.current.set(key, seen)
+        settled.current.set(key, n)
+      }
+      next.set(id, settled.current.get(key) ?? n)
     }
+    if (next.size !== pageSizes.size || [...next].some(([id, n]) => pageSizes.get(id) !== n)) setPageSizes(next)
 
     // The layout's places plus the moves made by hand, inherited down the tree.
     const targets = new Map<string, Point>()
@@ -379,8 +389,14 @@ function Graph() {
     const n = flow.getNode(id)
     return { x: p.x + (n?.measured?.width ?? CARD_WIDTH) / 2, y: p.y + (n?.measured?.height ?? 120) / 2 }
   }
-  const inside = (p: Point, r: { x: number; y: number; width: number; height: number } | null) =>
-    Boolean(r && p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height)
+  /** Whether a point is on a grid (its arc, in rings), or this close to it. */
+  const onFrame = (p: Point, frameId: string, margin = 0) => {
+    const r = frameRect(frameId)
+    if (!r) return false
+    const a = arrangement === "rings" ? arcs.get(frameId) : undefined
+    if (a) return onArc(a, ((p.x - r.x) * a.width) / (r.width || 1), ((p.y - r.y) * a.height) / (r.height || 1), margin)
+    return p.x >= r.x - margin && p.x <= r.x + r.width + margin && p.y >= r.y - margin && p.y <= r.y + r.height + margin
+  }
 
   const descendants = (id: string) => {
     const out: string[] = []
@@ -415,9 +431,8 @@ function Graph() {
     const c = centerOf(node.id, node.position)
     const f = d.frame ? frameRect(d.frame) : null
     if (d.frame && arrangement === "rings") {
-      // No outline around an arc: a card is out once pulled well away from its place.
-      const delta = sub(node.position, d.start)
-      d.outside = Math.hypot(delta.x, delta.y) > 160
+      // An arc: a card is out once its middle is well past its edge.
+      d.outside = !onFrame(c, d.frame, 40)
     } else if (d.frame && f) {
       // The grid's outline wraps the card on its way out and holds it, until the
       // card is far enough out to break free.
@@ -427,7 +442,7 @@ function Graph() {
       d.outside = free
     }
     if (d.home) {
-      const over = inside(c, frameRect(d.home))
+      const over = onFrame(c, d.home)
       if (over !== d.over) {
         d.over = over
         motion.toggle(d.home, "dropzone", over)

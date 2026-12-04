@@ -305,6 +305,23 @@
   inset: 6px;
   border-radius: 13px;
 }
+/* Rings: a grid is an arc. Only the arc itself and its header take the pointer, not the rest of its box. */
+.react-flow__node:has(> .frame.arc) {
+  pointer-events: none;
+}
+.frame.arc .membrane path,
+.frame.arc > div {
+  pointer-events: auto;
+}
+.frame.arc .membrane path {
+  stroke-linejoin: round;
+}
+.react-flow__node.dropzone > .frame.arc::after {
+  display: none;
+}
+.react-flow__node.dropzone > .frame.arc .membrane path {
+  stroke-dasharray: 5 4;
+}
 
 /* ---- inside cards ---- */
 
@@ -401,10 +418,6 @@
 }
 .react-flow__edge.cross:not(.hot) :is(.react-flow__edge-text, .react-flow__edge-textbg) {
   opacity: 0;
-}
-/* Rings: a grid's cards to its header. */
-.react-flow__edge.member .react-flow__edge-path {
-  stroke: color-mix(in oklab, var(--color-ink) 8%, transparent);
 }
 /* The links of the hovered card. */
 .react-flow__edge.hot .react-flow__edge-path {
