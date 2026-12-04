@@ -218,7 +218,6 @@ export interface View {
   roots: TreeNode[]
   /** Links that don't fit the tree: drawn dashed. */
   cross: { src: string; dst: string; rel: string }[]
-  stats: { accounts: number; people: number; emails: number; found: number }
 }
 
 /** Contributors per page of a repo's grid: three columns of four. */
@@ -625,25 +624,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     n.children.sort((a, b) => rank(cards.get(a.id)) - rank(cards.get(b.id)))
   }
 
-  let found = 0
-  let emails = 0
-  for (const c of cards.values()) {
-    if (c.kind === "person" || c.kind === "org") {
-      for (const i of [...c.usernames, ...c.emails]) found += i.accounts.length
-      emails += c.emails.length
-    }
-  }
-  return {
-    cards,
-    roots,
-    cross,
-    stats: {
-      accounts: [...cards.values()].filter((c) => c.kind === "person" || c.kind === "org").length,
-      people: [...cards.values()].filter((c) => c.kind === "person").length,
-      emails,
-      found,
-    },
-  }
+  return { cards, roots, cross }
 }
 
 /** Explored from this page: being analyzed, or Consensus ran on one of its emails or usernames. */

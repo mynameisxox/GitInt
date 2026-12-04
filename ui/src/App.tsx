@@ -1,7 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
-  ControlButton,
-  Controls,
   MiniMap,
   Panel,
   ReactFlow,
@@ -10,8 +8,26 @@ import {
   useReactFlow,
   type Edge,
   type OnNodeDrag,
+  type Viewport,
 } from "@xyflow/react"
-import { BookMarked, Building2, ChevronUp, CircleAlert, Info, LayoutDashboard, LoaderCircle, Moon, Network, Regex, Sun, Unplug, UserRound } from "lucide-react"
+import {
+  BookMarked,
+  Building2,
+  ChevronUp,
+  CircleAlert,
+  Info,
+  LayoutDashboard,
+  LoaderCircle,
+  Maximize,
+  Minus,
+  Moon,
+  Network,
+  Plus,
+  Regex,
+  Sun,
+  Unplug,
+  UserRound,
+} from "lucide-react"
 import {
   AuthError,
   checkGrep,
@@ -24,7 +40,7 @@ import {
   type SearchDepth,
   type SessionState,
 } from "./api"
-import { buildView, fmt, type TreeNode, type View } from "./model"
+import { buildView, type TreeNode, type View } from "./model"
 import { arcs, CARD_WIDTH, layout, onArc, type Arrangement, type Point, type Size } from "./layout"
 import { CardView, type CardActions, type CardNode } from "./cards"
 import { useMotion } from "./motion"
@@ -105,6 +121,7 @@ function structureOf(view: View | null, arrangement: Arrangement): Structure {
         label: n.rel,
         labelBgPadding: [6, 3],
         labelBgBorderRadius: 6,
+        className: n.id.startsWith("consensus:") ? "consensus" : undefined,
       })
     }
     for (const c of n.children) visit(c, n, depth + 1)
@@ -217,8 +234,6 @@ function Graph() {
       consensus: async (target, mode = depth) => {
         const key = target.toLowerCase()
         setPending((p) => new Set(p).add(key))
-        reveal.current = (v) =>
-          [...v.cards.values()].find((c) => c.kind === "consensus" && c.ident.value.toLowerCase() === key)?.id
         try {
           await startConsensus(target, mode)
           refresh()
@@ -355,7 +370,8 @@ function Graph() {
         if (p) flow.setCenter(p.x + 300, p.y + 200, { zoom: Math.max(flow.getZoom(), 0.7), duration: 600 })
         return
       }
-      // A Consensus card asked for from this page: bring it into view if it is not.
+      // A page asked for from this page: bring it into view if it is not. (Not a
+      // Consensus card: it appears next to its row, the view stays where it is.)
       const want = reveal.current
       if (!want) return
       const id = want(view)
@@ -505,9 +521,27 @@ function Graph() {
     setVersion((v) => v + 1)
   }
 
+  /** Each layout's placement by hand and view, kept while the other one is shown. */
+  const kept = useRef(new Map<Arrangement, { offsets: Map<string, Point>; detached: Map<string, Point>; pulled: Set<string>; viewport: Viewport }>())
+
+  /** To the other layout, as it was left: only Tidy up puts every card back in place. */
   const switchArrangement = () => {
-    resetLayout()
-    setArrangement((a) => (a === "stack" ? "rings" : "stack"))
+    const next: Arrangement = arrangement === "stack" ? "rings" : "stack"
+    kept.current.set(arrangement, { offsets: new Map(offsets.current), detached, pulled, viewport: flow.getViewport() })
+    const back = kept.current.get(next)
+    if (back) {
+      offsets.current = new Map(back.offsets)
+      setDetached(back.detached)
+      setPulled(back.pulled)
+      // Along with the cards, which go back to where they were.
+      flow.setViewport(back.viewport, { duration: 600 })
+    } else {
+      // First time there: a clean layout, cards pulled out of a grid stay out.
+      offsets.current = new Map()
+      if (detached.size) setPulled((m) => new Set([...m, ...detached.keys()]))
+      setDetached(new Map())
+    }
+    setArrangement(next)
   }
 
   const edges = useMemo(
@@ -527,7 +561,6 @@ function Graph() {
     <div className="flex h-full flex-col">
       <TopBar
         state={state}
-        view={view}
         error={error}
         onPage={focus}
         theme={theme}
@@ -566,18 +599,33 @@ function Graph() {
             zoomOnDoubleClick={false}
             proOptions={{ hideAttribution: true }}
           >
-            <Controls showInteractive={false} position="bottom-left">
-              <ControlButton onClick={resetLayout} title="Tidy up: every card to a clean place" aria-label="Tidy up the layout">
-                <LayoutDashboard aria-hidden="true" strokeWidth={1.75} />
-              </ControlButton>
-              <ControlButton
-                onClick={switchArrangement}
-                title={arrangement === "stack" ? "Arrange in rings around the first page" : "Arrange left to right"}
-                aria-label={arrangement === "stack" ? "Rings layout" : "Stacked layout"}
-              >
-                {arrangement === "rings" ? <Network aria-hidden="true" strokeWidth={1.75} /> : <RingsMark />}
-              </ControlButton>
-            </Controls>
+            <Panel position="bottom-left">
+              <div role="toolbar" aria-label="View" aria-orientation="vertical" className="flex flex-col rounded-[10px] bg-raised shadow-raised">
+                <MapButton title="Zoom in" body="Closer to the cards" onClick={() => flow.zoomIn({ duration: 200 })}>
+                  <Plus aria-hidden="true" className="size-3.5" strokeWidth={2} />
+                </MapButton>
+                <MapButton title="Zoom out" body="Further back, to see more" onClick={() => flow.zoomOut({ duration: 200 })}>
+                  <Minus aria-hidden="true" className="size-3.5" strokeWidth={2} />
+                </MapButton>
+                <MapButton title="Show everything" body="Every card in view at once" onClick={() => flow.fitView({ padding: 0.08, duration: 400 })}>
+                  <Maximize aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
+                </MapButton>
+                <MapButton title="Tidy up" body="Every card back to a clean place, in this layout" onClick={resetLayout}>
+                  <LayoutDashboard aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
+                </MapButton>
+                <MapButton
+                  title={arrangement === "stack" ? "Rings layout" : "Stacked layout"}
+                  body={
+                    arrangement === "stack"
+                      ? "Cards around the first page. Each layout keeps where you put its cards."
+                      : "Pages left to right, their cards under them. Each layout keeps where you put its cards."
+                  }
+                  onClick={switchArrangement}
+                >
+                  {arrangement === "rings" ? <Network aria-hidden="true" className="size-3.5" strokeWidth={1.75} /> : <RingsMark className="size-3.5" />}
+                </MapButton>
+              </div>
+            </Panel>
             <MiniMap
               position="bottom-right"
               pannable
@@ -600,6 +648,31 @@ function Graph() {
           </div>
         ) : null}
       </main>
+    </div>
+  )
+}
+
+/** A button of the view toolbar, its name and what it does shown beside it on hover. */
+function MapButton({ title, body, onClick, children }: { title: string; body: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <div className="group relative border-b border-line last:border-b-0">
+      <button
+        type="button"
+        aria-label={title}
+        aria-description={body}
+        onClick={onClick}
+        className="press grid size-[30px] place-items-center text-fg-muted group-first:rounded-t-[10px] group-last:rounded-b-[10px] hover:bg-hover hover:text-fg"
+      >
+        {children}
+      </button>
+      {/* After a short pause, so moving across the toolbar doesn't flash every tip. */}
+      <span
+        role="tooltip"
+        className="pointer-events-none invisible absolute bottom-0 left-full z-20 ml-2 w-max max-w-60 rounded-md bg-raised px-2 py-1.5 text-caption text-fg-muted opacity-0 shadow-overlay transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-hover:delay-300 group-has-[:focus-visible]:visible group-has-[:focus-visible]:opacity-100"
+      >
+        <b className="block font-semibold text-fg">{title}</b>
+        {body}
+      </span>
     </div>
   )
 }
@@ -832,6 +905,7 @@ function DepthSwitch({ depth, onDepth }: { depth: SearchDepth; onDepth: (d: Sear
           hidden={!info}
           className="absolute right-0 bottom-full z-20 mb-1.5 rounded-md bg-raised px-2 py-1.5 text-caption whitespace-nowrap text-fg-muted shadow-overlay"
         >
+          <span className="mb-1 block text-fg-subtle">For usernames only:</span>
           <b className="font-semibold text-fg">Fast</b> 300 sites, ~20 s
           <br />
           <b className="font-semibold text-fg">Deep</b> ~9,400 checks, ~6 min
@@ -845,14 +919,12 @@ const PAGE_ICONS = { repo: BookMarked, user: UserRound, org: Building2 }
 
 function TopBar({
   state,
-  view,
   error,
   onPage,
   theme,
   onTheme,
 }: {
   state: SessionState | null
-  view: View | null
   error: string | null
   onPage: (p: Page) => void
   theme: "dark" | "light"
@@ -894,12 +966,6 @@ function TopBar({
             {work.join(" · ")}
           </span>
         ) : null}
-        {view ? (
-          <span className="tabular">
-            {plural(view.stats.accounts, "account")} · {plural(view.stats.emails, "email")}
-            {view.stats.found ? ` · ${fmt(view.stats.found)} found by Consensus` : ""}
-          </span>
-        ) : null}
         {error === "offline" ? (
           <span className="flex items-center gap-1.5 text-danger" role="status">
             <Unplug aria-hidden="true" className="size-3.5" />
@@ -918,10 +984,6 @@ function TopBar({
       </div>
     </header>
   )
-}
-
-function plural(n: number, word: string) {
-  return `${fmt(n)} ${word}${n === 1 ? "" : "s"}`
 }
 
 function Mark() {
