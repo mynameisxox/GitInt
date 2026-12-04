@@ -523,7 +523,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 8px 0 10px;
+  /* As far in from the top as from the sides. */
+  padding: 8px;
   pointer-events: auto;
   cursor: grab;
 }
@@ -532,6 +533,12 @@
 }
 .zone-title,
 .zone-title-input {
+  display: block;
+  height: 28px;
+  padding: 0 8px;
+  line-height: 28px;
+  /* Concentric with the zone's corner (18px), 8px in from it. */
+  border-radius: 10px;
   font-size: var(--text-body);
   font-weight: 600;
   color: color-mix(in oklab, var(--zone) 72%, var(--color-fg));
