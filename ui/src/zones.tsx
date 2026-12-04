@@ -121,6 +121,7 @@ export function ZoneLayer({
           key={z.id}
           zone={z}
           rect={rect}
+          active={Boolean(l)}
           editing={editing === z.id}
           onEditing={onEditing}
           drop={drop === z.id}
@@ -180,6 +181,7 @@ type Edge = (typeof EDGES)[number]
 function ZoneView({
   zone,
   rect,
+  active,
   editing,
   onEditing,
   drop,
@@ -188,6 +190,8 @@ function ZoneView({
 }: {
   zone: Zone
   rect: Rect
+  /** Being moved or resized: it lights up, as when a card is dropped in. */
+  active: boolean
   editing: boolean
   onEditing: (id: string | null) => void
   drop: boolean
@@ -247,7 +251,7 @@ function ZoneView({
   return (
     <div
       data-zone={zone.color}
-      className={`zone${drop ? " drop" : ""}${taken ? " taken" : ""}`}
+      className={`zone${drop ? " drop" : ""}${active ? " active" : ""}${taken ? " taken" : ""}`}
       style={{ transform: `translate(${rect.x}px, ${rect.y}px)`, width, height }}
     >
       <svg aria-hidden="true" className="membrane" width={width} height={height}>
