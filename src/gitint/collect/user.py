@@ -22,6 +22,7 @@ def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
         EntityType.PERSON, login,
         attrs={
             "login": login,
+            "account_id": profile.get("id"),
             "name": profile.get("name"),
             "company": profile.get("company"),
             "blog": profile.get("blog"),
@@ -45,6 +46,11 @@ def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
 
     def add_email(address: str, source: Source) -> None:
         info = classify(address)
+        # Its own noreply address under another login: a name it had before.
+        if (info.noreply_login and info.noreply_login.lower() != login.lower()
+                and info.noreply_id and info.noreply_id == profile.get("id")):
+            person.attrs["former_logins"] = sorted(
+                {*(person.attrs.get("former_logins") or []), info.noreply_login})
         email = run.upsert(EntityType.EMAIL, info.email,
                            attrs={"noreply": info.is_noreply, "bot": info.is_bot,
                                   "example": info.is_example, "pivotable": info.usable},

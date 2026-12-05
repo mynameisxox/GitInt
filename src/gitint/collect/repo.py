@@ -43,6 +43,9 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
     )
 
     email_to_login = api.commit_logins(ref)
+    # Logins GitHub gave for recent commits: current ones. A login read from a
+    # noreply address may be one the account has since dropped.
+    current = {login.lower() for login in email_to_login.values()}
     commits = iter_commits(clone.path)
 
     people: dict[str, dict] = {}
@@ -59,10 +62,13 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
         key = (login or name or addr or "unknown").lower()
         person = people.setdefault(key, {
             "login": login, "names": set(), "emails": {}, "commits": 0,
-            "first": date, "last": date, "timezones": {},
+            "first": date, "last": date, "timezones": {}, "account_id": None,
+            "former": set(), "gone": False,
         })
         if login and not person["login"]:
             person["login"] = login
+        if info and info.noreply_id and not person["account_id"]:
+            person["account_id"] = info.noreply_id
         if name:
             person["names"].add(name)
         if info:
@@ -88,6 +94,10 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
         for name, email in _TRAILER_RE.findall(c["body"] or ""):
             register(name, email, c["author_date"], c["sha"], "trailer")
 
+    renamed = _follow_renames(people, current, api)
+    if first_key in renamed:
+        first_key = renamed[first_key]
+
     owner = (repo_meta.get("owner") or {})
     owner_login = (owner.get("login") or "").lower() if owner.get("type") == "User" else ""
     for key, person in people.items():
@@ -109,6 +119,9 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
                 "timezones": dict(sorted(person["timezones"].items(),
                                          key=lambda kv: (-kv[1], kv[0]))),
                 "roles": roles,
+                "account_id": person["account_id"],
+                "former_logins": sorted(person["former"]) or None,
+                "account_gone": person["gone"] or None,
             },
             source=Source(kind="commit", ref=ref.full),
         )
@@ -140,6 +153,67 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
         "grep_matches": grep_matches,
     })
     return run
+
+
+RENAME_LOOKUPS = 100  # accounts looked up by id, per repo
+
+
+def _follow_renames(people: dict[str, dict], current: set[str], api: GitHubAPI) -> dict[str, str]:
+    """Give each contributor known by a noreply address its account's login today.
+
+    "12345+oldname@users.noreply.github.com" keeps the account's id when it is
+    renamed: GitHub's /user/<id> answers with the new login. The old one is kept
+    as a former login; an account GitHub no longer has is marked gone. Returns
+    old key -> new key for the contributors merged into another.
+    """
+    budget = RENAME_LOOKUPS if api.token else 10
+    moved: dict[str, str] = {}
+    for key in list(people):
+        person = people.get(key)
+        login = (person or {}).get("login")
+        if not person or not login or not person["account_id"] or login.lower() in current:
+            continue
+        if budget <= 0:
+            break
+        budget -= 1
+        now = api.login_of(person["account_id"])
+        if now is None:
+            continue
+        if now == "":
+            person["gone"] = True
+            continue
+        if now.lower() == login.lower():
+            continue
+        person["former"].add(login)
+        person["login"] = now
+        new_key = now.lower()
+        other = people.get(new_key)
+        if other is None:
+            people[new_key] = people.pop(key)
+        else:  # its newer commits, under the new login: one contributor
+            _merge(other, people.pop(key))
+        moved[key] = new_key
+    # A noreply address of the same account under another login: a former one.
+    for person in people.values():
+        login = (person["login"] or "").lower()
+        for info in person["emails"].values():
+            if (login and info.noreply_login and info.noreply_login.lower() != login
+                    and info.noreply_id and info.noreply_id == person["account_id"]):
+                person["former"].add(info.noreply_login)
+    return moved
+
+
+def _merge(into: dict, other: dict) -> None:
+    into["names"] |= other["names"]
+    for email, info in other["emails"].items():
+        into["emails"].setdefault(email, info)
+    into["commits"] += other["commits"]
+    into["first"] = min(filter(None, [into["first"], other["first"]]), default=None)
+    into["last"] = max(filter(None, [into["last"], other["last"]]), default=None)
+    for tz, n in other["timezones"].items():
+        into["timezones"][tz] = into["timezones"].get(tz, 0) + n
+    into["account_id"] = into["account_id"] or other["account_id"]
+    into["former"] |= other["former"]
 
 
 def _root_commit(repo_path: Path) -> str | None:

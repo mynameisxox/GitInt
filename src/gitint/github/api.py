@@ -108,6 +108,16 @@ class GitHubAPI:
         return [{"login": u.get("login"), "id": u.get("id"), "type": u.get("type")}
                 for u in batch if isinstance(u, dict)]
 
+    def login_of(self, account_id: int) -> str | None:
+        """The current login of an account, by its numeric id: "" if the account
+        is gone, None if GitHub didn't answer (rate limit…)."""
+        r = self._get(f"/user/{account_id}")
+        if r.status_code == 404:
+            return ""
+        if r.status_code != 200:
+            return None
+        return (r.json() or {}).get("login") or None
+
     def social_accounts(self, login: str) -> list[dict]:
         """The other accounts a user or organization lists on its GitHub profile."""
         data = self._get(f"/users/{login}/social_accounts").json()

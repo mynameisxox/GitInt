@@ -1144,6 +1144,7 @@ def _print_user(run: Run, login: str) -> None:
     blog = a.get("blog")
     for label, value in (
         ("Bio", a.get("bio")),
+        ("Formerly", ", ".join(a.get("former_logins") or [])),
         ("Company", a.get("company")),
         ("Location", a.get("location")),
         ("Blog", _link(blog, blog if str(blog).startswith("http") else f"https://{blog}") if blog else None),
@@ -1358,6 +1359,10 @@ def _print_people(run: Run) -> None:
         name = Text(p.attrs.get("login") or (p.attrs.get("names") or [p.value])[0])
         for role in p.attrs.get("roles") or []:
             name.append(f" ({role})", style="yellow")
+        if p.attrs.get("former_logins"):
+            name.append(f" (formerly {', '.join(p.attrs['former_logins'])})", style="dim")
+        if p.attrs.get("account_gone"):
+            name.append(" (account deleted)", style="dim")
         table.add_row(
             name,
             ", ".join(emails_by_person.get(p.id, [])) or "—",

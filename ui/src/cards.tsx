@@ -370,7 +370,7 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
         url={card.url}
         badge={card.analyzed ? <AnalyzedMark /> : null}
         action={
-          card.login && !card.analyzed ? (
+          card.login && !card.analyzed && !card.gone ? (
             <AnalyzeButton target={{ kind: "account", value: card.login }} from={card.from} work={card.analysis} actions={actions} />
           ) : null
         }

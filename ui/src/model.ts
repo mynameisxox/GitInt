@@ -78,6 +78,10 @@ export interface PersonCard {
   bio: string | null
   analyzed: boolean
   bot: boolean
+  /** Logins the account had before: read from its old noreply addresses. */
+  former: string[]
+  /** GitHub no longer has the account its noreply address points to. */
+  gone: boolean
   contributions: ContributionInfo[]
   facts: [string, string][]
   links: ProfileLink[]
@@ -340,6 +344,10 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const ssh = linked(e.id, "ssh_key").length
     const gpg = (out.get(e.id) ?? []).some((x) => x.rel === "gpg_key")
     if (ssh || gpg) facts.push(["Keys", [gpg && "GPG", ssh && `${ssh} SSH`].filter(Boolean).join(" · ")])
+    const former: string[] = Array.isArray(a.former_logins) ? a.former_logins.map(String) : []
+    const gone = a.account_gone === true
+    if (former.length) facts.push(["Formerly", former.map((f) => `@${f}`).join(", ")])
+    if (gone) facts.push(["Account", "deleted from GitHub"])
     const { usernames, emails } = idents(e.id)
     return {
       kind: "person",
@@ -347,11 +355,13 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       title: login ?? names[0] ?? e.value,
       login,
       subtitle,
-      avatar: a.avatar_url ?? (login ? avatarOf(login) : null),
-      url: a.url ?? (login ? `https://github.com/${login}` : null),
+      avatar: a.avatar_url ?? (gone ? null : a.account_id ? `https://avatars.githubusercontent.com/u/${a.account_id}?s=96` : login ? avatarOf(login) : null),
+      url: a.url ?? (login && !gone ? `https://github.com/${login}` : null),
       bio: a.bio ?? null,
       analyzed: pageIds.has(e.id),
       bot: !login && emails.length > 0 && emails.every((m) => !m.pivotable),
+      former,
+      gone,
       contributions: contribs,
       facts,
       links: linksOf(a.links),
@@ -369,7 +379,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       })),
       usernames,
       emails,
-      analysis: login && !pageIds.has(e.id) ? analysisOf("account", login) : null,
+      analysis: login && !gone && !pageIds.has(e.id) ? analysisOf("account", login) : null,
       from: null,
     }
   }
@@ -677,6 +687,8 @@ function pendingAccount(id: string, login: string, analysis: Work | null): Perso
     bio: null,
     analyzed: false,
     bot: false,
+    former: [],
+    gone: false,
     contributions: [],
     facts: [],
     links: [],
@@ -690,7 +702,7 @@ function pendingAccount(id: string, login: string, analysis: Work | null): Perso
 
 function matches(c: Card | undefined, query: string): boolean {
   if (!c || c.kind !== "person") return false
-  const text = [c.title, c.login, ...c.subtitle, ...c.usernames.map((i) => i.value), ...c.emails.map((i) => i.value)]
+  const text = [c.title, c.login, ...c.subtitle, ...c.former, ...c.usernames.map((i) => i.value), ...c.emails.map((i) => i.value)]
   return text.some((t) => t && fold(t).includes(query))
 }
 
