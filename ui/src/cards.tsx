@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  GitCommitHorizontal,
   KeyRound,
   Layers,
   LoaderCircle,
@@ -33,6 +34,7 @@ import type {
   PersonCard,
   ProfileLink,
   RepoCard,
+  SearchSection,
   SecretsCard,
   Target,
   Work,
@@ -40,13 +42,15 @@ import type {
 import { arcs, CARD_WIDTH, FRAME_HEADER, wideHead, type Arc } from "./layout"
 import { fmt } from "./model"
 import { outline, register, unregister } from "./membrane"
-import { ConsensusMark, ForkMark } from "./icons"
+import { ConsensusMark, ForkMark, GitHubMark } from "./icons"
 import type { SearchDepth } from "./api"
 
 export interface CardActions {
   /** Looks an email or username up; `mode` overrides the depth picked in Search tools. */
   consensus: (target: string, mode?: SearchDepth) => void
   consensusReady: boolean
+  /** Searches GitHub for every public commit an email authored. */
+  githubSearch: (target: string) => void
   /** Starts GitInt's analysis of an account or repo; its page hangs from `from`. */
   analyze: (target: Target, from: string | null) => void
   analyzeReady: boolean
@@ -307,6 +311,45 @@ function ConsensusButton({ ident, actions }: { ident: Ident; actions: CardAction
   )
 }
 
+/**
+ * GitHub's commit search on an email: the repos it committed to. Next to the
+ * Consensus button, its mark alone, named on hover; alone (a noreply address),
+ * with its name.
+ */
+function GitHubSearchButton({ ident, actions, compact }: { ident: Ident; actions: CardActions; compact: boolean }) {
+  const failed = !ident.searching && ident.searchJob?.state === "failed"
+  const done = !ident.searching && !failed && (ident.search != null || ident.searchJob?.state === "done")
+  const label = ident.searching
+    ? `Searching GitHub for commits by ${ident.value}…`
+    : failed
+      ? `GitHub search failed: ${ident.searchJob?.error || "unknown error"}. Click to try again.`
+      : done
+        ? `Search GitHub again for commits by ${ident.value}: its repos are in the Repositories card`
+        : `Search GitHub for every public commit by ${ident.value}: the repos it was used in, and its account`
+  const icon = ident.searching ? (
+    <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin-slow" strokeWidth={2} />
+  ) : failed ? (
+    <RotateCw aria-hidden="true" className="size-3.5 text-danger" strokeWidth={2} />
+  ) : (
+    <GitHubMark className="size-3.5" />
+  )
+  return (
+    <button
+      type="button"
+      disabled={ident.searching}
+      onClick={() => actions.githubSearch(ident.value)}
+      aria-label={label}
+      title={label}
+      className={`press nodrag inline-flex h-6 shrink-0 items-center justify-center gap-1.5 rounded-md text-caption font-medium disabled:cursor-default ${
+        compact ? "w-6" : "px-2"
+      } ${done || failed || ident.searching ? "text-fg-subtle hover:bg-hover hover:text-fg" : "bg-ink/[0.08] text-fg hover:bg-ink/[0.14]"}`}
+    >
+      {icon}
+      {compact ? null : ident.searching ? "Searching…" : "GitHub"}
+    </button>
+  )
+}
+
 function IdentRow({ ident, actions }: { ident: Ident; actions: CardActions }) {
   const shown = ident.kind === "username" ? `@${ident.value}` : ident.value
   const found = ident.accounts.length
@@ -323,6 +366,7 @@ function IdentRow({ ident, actions }: { ident: Ident; actions: CardActions }) {
           </div>
           {status ? <div className={`truncate text-caption ${found ? "text-fg-muted" : "text-fg-subtle"}`}>{status}</div> : null}
         </div>
+        {ident.searchable ? <GitHubSearchButton ident={ident} actions={actions} compact={ident.pivotable} /> : null}
         {ident.pivotable ? <ConsensusButton ident={ident} actions={actions} /> : null}
       </div>
       {/* Where the link to this row's Consensus card starts: on the card's edge. */}
@@ -515,11 +559,13 @@ function List({ card, actions }: { card: ListCard; actions: CardActions }) {
         {card.note ? <span className="ml-auto text-caption text-fg-subtle">{card.note}</span> : null}
       </div>
       {card.icon === "repos" ? (
-        <ul className="px-2 pb-2">
-          {items.map((i) => (
-            <RepoRow key={i.key} item={i} from={card.from} actions={actions} />
-          ))}
-        </ul>
+        items.length ? (
+          <ul className="px-2 pb-2">
+            {items.map((i) => (
+              <RepoRow key={i.key} item={i} from={card.from} actions={actions} />
+            ))}
+          </ul>
+        ) : null
       ) : (
         <div className="flex flex-wrap gap-1 px-3.5 pb-3">
           {items.map((i) => (
@@ -545,8 +591,72 @@ function List({ card, actions }: { card: ListCard; actions: CardActions }) {
         </div>
       )}
       {card.items.length > limit ? <MoreButton open={open} hidden={card.items.length - limit} onClick={() => setOpen((v) => !v)} /> : null}
+      {(card.sections ?? []).map((s) => (
+        <SearchSectionView key={s.key} section={s} alone={!card.items.length} from={card.from} actions={actions} />
+      ))}
       {chosen ? <ItemBar item={chosen} from={card.from} actions={actions} /> : null}
     </Shell>
+  )
+}
+
+/** What GitHub's commit search found for one of the owner's emails: the repos it committed to beyond their own. */
+function SearchSectionView({ section: s, alone, from, actions }: { section: SearchSection; alone: boolean; from: string; actions: CardActions }) {
+  const [open, setOpen] = useState(false)
+  const limit = 6
+  const repos = open ? s.repos : s.repos.slice(0, limit)
+  const summary =
+    s.state !== "done"
+      ? null
+      : [
+          s.repos.length ? `${fmt(s.repos.length)}${alone ? "" : " other"} repo${s.repos.length === 1 ? "" : "s"}` : s.own ? "No other repo" : "No commit found",
+          s.own ? `${s.own} of theirs above` : null,
+          s.note,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+  return (
+    <div className="border-t border-line">
+      <div className="px-3.5 pt-2.5 pb-1.5">
+        <div className="flex items-center gap-1.5 text-caption">
+          <GitHubMark className="size-3.5 shrink-0 text-fg-subtle" />
+          <span className="shrink-0 text-fg-subtle">Commits by</span>
+          <span className="nodrag min-w-0 cursor-text truncate font-mono text-[0.74rem] text-fg-muted select-text" title={s.email}>
+            {s.email}
+          </span>
+        </div>
+        {s.state === "running" ? (
+          <div className="mt-0.5 flex items-center gap-1.5 text-caption text-fg-muted" role="status">
+            <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin-slow" />
+            Searching GitHub…
+          </div>
+        ) : s.state === "failed" ? (
+          <p className="mt-0.5 line-clamp-2 text-caption text-danger" title={s.error}>
+            Search failed{s.error ? `: ${s.error}` : ""}
+          </p>
+        ) : (
+          <div className="mt-0.5 text-caption text-pretty text-fg-subtle">
+            {summary}
+          </div>
+        )}
+      </div>
+      {s.accounts.length ? (
+        <ul className="px-2 pb-1">
+          {s.accounts.map((a) => (
+            <RepoRow key={a.key} item={a} from={from || null} actions={actions} />
+          ))}
+        </ul>
+      ) : null}
+      {repos.length ? (
+        <ul className="px-2 pb-2">
+          {repos.map((r) => (
+            <RepoRow key={r.key} item={r} from={from || null} actions={actions} />
+          ))}
+        </ul>
+      ) : (
+        <div className="pb-1" />
+      )}
+      {s.repos.length > limit ? <MoreButton open={open} hidden={s.repos.length - limit} onClick={() => setOpen((v) => !v)} /> : null}
+    </div>
   )
 }
 
@@ -572,6 +682,7 @@ function RepoRow({ item, from, actions }: { item: ListItem; from: string | null;
         {item.label}
       </span>
       {item.pushed ? <Chip title="Last push">{item.pushed}</Chip> : null}
+      {item.tag ? <Chip title={item.tag.title}>{item.tag.label}</Chip> : null}
       {item.opened ? <Chip tone="strong">analyzed</Chip> : null}
       {running ? (
         <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-caption text-fg-muted" role="status">
@@ -579,7 +690,13 @@ function RepoRow({ item, from, actions }: { item: ListItem; from: string | null;
           Analyzing…
         </span>
       ) : (
-        <span className="ml-auto shrink-0 text-caption whitespace-nowrap text-fg-subtle group-focus-within:hidden group-hover:hidden">
+        <span className="ml-auto inline-flex shrink-0 items-center gap-2 text-caption whitespace-nowrap text-fg-subtle group-focus-within:hidden group-hover:hidden">
+          {item.commits ? (
+            <span title={item.commits.title} className="tabular inline-flex items-center gap-0.5 text-fg-muted">
+              <GitCommitHorizontal aria-hidden="true" className="size-3.5" strokeWidth={2} />
+              {fmt(item.commits.n)}
+            </span>
+          ) : null}
           {item.detail}
         </span>
       )}

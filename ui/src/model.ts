@@ -47,6 +47,28 @@ export interface Ident {
   active: boolean
   /** A deep search has run on it: a fast one only checks the most common sites. */
   deep: boolean
+  /** An email GitHub's commit search can look up (not a bot or example address). */
+  searchable: boolean
+  /** What GitHub's commit search found for it, once it ran. */
+  search: GitHubSearch | null
+  searchJob: Job | null
+  /** GitHub is being searched (or was just asked to be). */
+  searching: boolean
+  /** Has a section in its owner's Repositories card: running, failed, or done. */
+  searchActive: boolean
+}
+
+/** Every public commit an email authored, from GitHub's commit search. */
+export interface GitHubSearch {
+  /** Commits GitHub counts for the address, and how many of them were read. */
+  total: number
+  fetched: number
+  /** Distinct commits among those read. */
+  commits: number
+  /** The GitHub accounts the commits are tied to. */
+  accounts: ListItem[]
+  /** The repos they are in, the most commits first; copies of a repo folded into it. */
+  repos: ListItem[]
 }
 
 /** Another account of theirs: declared on GitHub, or linked from their bio or profile README. */
@@ -137,10 +159,30 @@ export interface ListItem {
   fork: boolean
   /** A repo's last push, as a badge after its name. */
   pushed: string | null
+  /** A badge after its name, with what it means on hover: "+2 copies". */
+  tag?: { label: string; title: string } | null
+  /** Commits a searched email made in it, at the row's end with a commit icon. */
+  commits?: { n: number; title: string } | null
   /** Opened as a page of its own in this session. */
   opened: boolean
   target: Target
   analysis: Work | null
+}
+
+/** A GitHub commit search on one of the owner's emails, in its Repositories card. */
+export interface SearchSection {
+  key: string
+  email: string
+  state: "running" | "failed" | "done"
+  error: string
+  /** "latest 500 of 22,526 commits" when GitHub had more than were read. */
+  note: string | null
+  /** Accounts the commits are tied to, other than the card's owner. */
+  accounts: ListItem[]
+  /** Repos it committed to that are not the owner's own. */
+  repos: ListItem[]
+  /** Of them, the owner's own: their rows above carry the commit count. */
+  own: number
 }
 
 export interface ListCard {
@@ -151,6 +193,8 @@ export interface ListCard {
   total: number
   note: string | null
   items: ListItem[]
+  /** Repositories only: what GitHub's commit search found for the owner's emails. */
+  sections?: SearchSection[]
   /** The page it belongs to: where the pages opened from it hang. */
   from: string
 }
@@ -288,6 +332,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const ran = e.sources.some((s) => s.kind === "pivot" && s.ref === "consensus")
     const running = job?.state === "running" || (!job && opts.pending.has(e.value.toLowerCase()))
     const deep = e.sources.some((s) => s.kind === "pivot" && s.ref === "consensus" && s.detail === "deep") || (job?.deep === true && job.state === "done")
+    const searchJob = state.searches?.[e.value.toLowerCase()] ?? null
+    const searching = searchJob?.state === "running" || (!searchJob && opts.pending.has(`github:${e.value.toLowerCase()}`))
+    const search = isEmail ? searchOf(a.github_search) : null
     return {
       id: e.id,
       kind: isEmail ? "email" : "username",
@@ -301,6 +348,54 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       running,
       active: running || ran || Boolean(job) || accounts.length > 0,
       deep,
+      searchable: isEmail && !a.bot && !a.example,
+      search,
+      searchJob,
+      searching,
+      searchActive: searching || Boolean(searchJob) || Boolean(search),
+    }
+  }
+
+  /** A search's accounts and repos as rows: analyze one, or show its card once it is. */
+  const searchOf = (raw: any): GitHubSearch | null => {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.repos)) return null
+    const plural = (n: number, w: string) => `${fmt(n)} ${w}${n === 1 ? "" : "s"}`
+    return {
+      total: Number(raw.total) || 0,
+      fetched: Number(raw.fetched) || 0,
+      commits: Number(raw.commits) || 0,
+      accounts: (Array.isArray(raw.accounts) ? raw.accounts : []).map((u: any) => ({
+        key: `account:${u.login}`,
+        label: String(u.login),
+        url: `https://github.com/${u.login}`,
+        avatar: u.id ? `https://avatars.githubusercontent.com/u/${u.id}?s=48` : avatarOf(String(u.login), 48),
+        detail: null,
+        commits: { n: Number(u.commits) || 0, title: `${plural(Number(u.commits) || 0, "commit")} tied to this account` },
+        fork: false,
+        pushed: null,
+        opened: openedLogins.has(String(u.login).toLowerCase()),
+        target: { kind: "account" as const, value: String(u.login) },
+        analysis: analysisOf("account", String(u.login)),
+      })),
+      repos: raw.repos.map((r: any) => {
+        const copies: string[] = Array.isArray(r.copies) ? r.copies.map(String) : []
+        return {
+          key: `repo:${r.repo}`,
+          label: String(r.repo),
+          url: `https://github.com/${r.repo}`,
+          avatar: null,
+          detail: null,
+          commits: { n: Number(r.commits) || 0, title: plural(Number(r.commits) || 0, "commit") + (r.last ? `, the last on ${String(r.last).slice(0, 10)}` : "") },
+          fork: Boolean(r.fork),
+          pushed: null,
+          tag: copies.length
+            ? { label: `+${copies.length} cop${copies.length === 1 ? "y" : "ies"}`, title: `Same commits also in: ${copies.join(", ")}` }
+            : null,
+          opened: openedRepos.has(String(r.repo).toLowerCase()),
+          target: { kind: "repo" as const, value: String(r.repo) },
+          analysis: analysisOf("repo", String(r.repo)),
+        }
+      }),
     }
   }
   const idents = (owner: string) => ({
@@ -491,19 +586,45 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     return id
   }
 
-  const repoList = (owner: Entity, from: string) => {
+  const repoList = (owner: Entity, from: string | null, searched: Ident[] = [], login: string | null = null) => {
     const repos = linked(owner.id, "owns")
-    if (!repos.length) return null
+    if (!repos.length && !searched.length) return null
     repos.sort((a, b) => String(b.attrs.pushed_at ?? "").localeCompare(String(a.attrs.pushed_at ?? "")))
     const forks = repos.filter((r) => r.attrs.fork).length
+    const owned = new Set(repos.map((r) => r.value.toLowerCase()))
+    // Commits each searched email has in a repo, by repo.
+    const commitsIn = new Map<string, { n: number; emails: string[] }>()
+    const sections: SearchSection[] = searched.map((i) => {
+      const job = i.searchJob
+      const found = i.search
+      for (const r of found?.repos ?? []) {
+        const k = r.target.value.toLowerCase()
+        const c = commitsIn.get(k) ?? { n: 0, emails: [] }
+        c.n += r.commits?.n ?? 0
+        c.emails.push(i.value)
+        commitsIn.set(k, c)
+      }
+      return {
+        key: i.id,
+        email: i.value,
+        state: i.searching ? "running" : job?.state === "failed" ? "failed" : "done",
+        error: job?.state === "failed" ? job.error : "",
+        note: found && found.total > found.fetched ? `latest ${fmt(found.fetched)} of ${fmt(found.total)} commits` : null,
+        accounts: (found?.accounts ?? []).filter((a) => a.target.value.toLowerCase() !== (login ?? "").toLowerCase()),
+        repos: (found?.repos ?? []).filter((r) => !owned.has(r.target.value.toLowerCase())),
+        own: (found?.repos ?? []).filter((r) => owned.has(r.target.value.toLowerCase())).length,
+      }
+    })
+    const others = new Set(sections.flatMap((x) => x.repos.map((r) => r.target.value.toLowerCase())))
     const id = `list:${owner.id}:owns`
     cards.set(id, {
       kind: "list",
       id,
       title: "Repositories",
       icon: "repos",
-      total: repos.length,
+      total: repos.length + others.size,
       note: forks ? `${forks} fork${forks > 1 ? "s" : ""}` : null,
+      sections,
       items: repos.map((r) => ({
         key: r.id,
         label: r.value.split("/").slice(1).join("/") || r.value,
@@ -512,11 +633,12 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         detail: r.attrs.stars ? `★ ${fmt(r.attrs.stars)}` : null,
         fork: Boolean(r.attrs.fork),
         pushed: r.attrs.pushed_at ? String(r.attrs.pushed_at).slice(0, 10) : null,
+        commits: commitTag(commitsIn.get(r.value.toLowerCase())),
         opened: openedRepos.has(r.value.toLowerCase()),
         target: { kind: "repo", value: r.value },
         analysis: analysisOf("repo", r.value),
       })),
-      from,
+      from: from ?? "",
     })
     return id
   }
@@ -607,7 +729,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         const m = accountList(main, page.name, "member", "members", "Public members", a.members_first_page ?? 0)
         if (m) place(m, node)
       }
-      const r = repoList(main, page.name)
+      const own = cards.get(main.id)
+      const searched = own && (own.kind === "person" || own.kind === "org") ? own.emails.filter((i) => i.searchActive) : []
+      const r = repoList(main, page.name, searched, page.name)
       if (r) place(r, node)
       for (const repo of linked(main.id, "owns")) {
         if (!openedRepos.has(repo.value.toLowerCase())) secretsCard(repo, node)
@@ -651,10 +775,19 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const c = cards.get(n.id)
     if (!c || (c.kind !== "person" && c.kind !== "org") || parents.get(n.id)?.startsWith("frame:")) continue
     for (const i of [...c.usernames, ...c.emails]) {
-      if (!i.active) continue
-      const id = `consensus:${i.id}`
-      cards.set(id, { kind: "consensus", id, ident: i })
-      place(id, n).handle = `ident:${i.id}`
+      if (i.active) {
+        const id = `consensus:${i.id}`
+        cards.set(id, { kind: "consensus", id, ident: i })
+        place(id, n).handle = `ident:${i.id}`
+      }
+    }
+    // An email searched on GitHub: its repos in the owner's Repositories card,
+    // made for it when the owner has none (a contributor not analyzed).
+    const searched = c.emails.filter((i) => i.searchActive)
+    const owner = entities.get(n.id)
+    if (searched.length && owner && !cards.has(`list:${n.id}:owns`)) {
+      const id = repoList(owner, c.from, searched, c.kind === "person" ? c.login : c.title)
+      if (id) place(id, n)
     }
   }
 
@@ -667,10 +800,16 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
   return { cards, roots, cross }
 }
 
-/** Explored from this page: being analyzed, or Consensus ran on one of its emails or usernames. */
+/** An own repo a searched email committed to: how many commits, on hover by which address. */
+function commitTag(c: { n: number; emails: string[] } | undefined): ListItem["commits"] {
+  if (!c) return null
+  return { n: c.n, title: `${fmt(c.n)} commit${c.n === 1 ? "" : "s"} by ${c.emails.join(", ")}, from GitHub's commit search` }
+}
+
+/** Explored from this page: being analyzed, a search ran on one of its emails or usernames. */
 function explored(c: Card | null): boolean {
   return Boolean(
-    c && (c.kind === "person" || c.kind === "org") && (c.analysis || [...c.usernames, ...c.emails].some((i) => i.active)),
+    c && (c.kind === "person" || c.kind === "org") && (c.analysis || [...c.usernames, ...c.emails].some((i) => i.active || i.searchActive)),
   )
 }
 

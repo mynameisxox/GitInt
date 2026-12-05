@@ -1,0 +1,117 @@
+"""Every public commit an email address authored, through GitHub's commit search:
+the repos it was used in, and the GitHub accounts it is tied to.
+
+GitHub indexes the default branch of public repos, so the same commit shows up
+in each copy of a repo (a project pushed again elsewhere, not forked). Repos
+holding exactly the same commits are grouped: the first is shown, the others
+are its copies.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+
+from ..github.api import GitHubAPI
+from ..models import EntityType, Run, Source
+
+PAGES = 5  # 100 commits each; the search gives at most 1,000
+
+
+class SearchError(RuntimeError):
+    pass
+
+
+def search_email(api: GitHubAPI, email: str, pages: int = PAGES) -> dict:
+    items: list[dict] = []
+    total = 0
+    for page in range(1, pages + 1):
+        r = api._get("/search/commits", q=f"author-email:{email}", sort="author-date",
+                     order="desc", per_page=100, page=page)
+        if r.status_code in (403, 429):
+            raise SearchError("GitHub's search limit is reached: try again in a minute")
+        if r.status_code == 422:
+            raise SearchError("GitHub can't search this address")
+        if r.status_code != 200:
+            raise SearchError(f"GitHub answered {r.status_code}")
+        data = r.json()
+        total = data.get("total_count") or 0
+        batch = [i for i in data.get("items") or [] if isinstance(i, dict)]
+        items.extend(batch)
+        if len(batch) < 100 or len(items) >= total:
+            break
+    return summarize(items, total)
+
+
+def summarize(items: list[dict], total: int) -> dict:
+    accounts: dict[str, dict] = {}
+    repos: dict[str, dict] = {}
+    for item in items:
+        sha = item.get("sha") or ""
+        repo = item.get("repository") or {}
+        name = repo.get("full_name")
+        if not name or not sha:
+            continue
+        date = ((item.get("commit") or {}).get("author") or {}).get("date") or ""
+        author = item.get("author") or {}
+        if author.get("login"):
+            a = accounts.setdefault(author["login"].lower(), {
+                "login": author["login"], "id": author.get("id"),
+                "avatar": author.get("avatar_url"), "shas": set()})
+            a["shas"].add(sha)
+        r = repos.setdefault(name, {"repo": name, "fork": bool(repo.get("fork")),
+                                    "owner": (repo.get("owner") or {}).get("login") or "",
+                                    "shas": set(), "first": date, "last": date})
+        r["shas"].add(sha)
+        if date:
+            r["first"] = min(r["first"] or date, date)
+            r["last"] = max(r["last"] or date, date)
+
+    logins = {a["login"].lower() for a in accounts.values()}
+    # Repos shown first: owned by the account, not forks, the most commits. A
+    # repo whose commits are mostly in one of them already is a copy of it.
+    order = sorted(repos.values(), key=lambda r: (
+        r["owner"].lower() not in logins, r["fork"], -len(r["shas"]), r["repo"].lower()))
+    heads: list[dict] = []
+    for r in order:
+        best = max(heads, key=lambda h: len(h["shas"] & r["shas"]), default=None)
+        if best is not None and len(best["shas"] & r["shas"]) * 2 >= len(r["shas"]):
+            best["copies"].append(r["repo"])
+            continue
+        r["copies"] = []
+        heads.append(r)
+    rows = [{"repo": h["repo"], "commits": len(h["shas"]), "fork": h["fork"],
+             "first": h["first"], "last": h["last"], "copies": h["copies"]} for h in heads]
+    rows.sort(key=lambda r: (-r["commits"], -_ts(r["last"]) if r["last"] else 0, r["repo"].lower()))
+    return {
+        "total": total,
+        "fetched": len(items),
+        "commits": len({i.get("sha") for i in items if i.get("sha")}),
+        "accounts": sorted(({"login": a["login"], "id": a["id"], "avatar": a["avatar"],
+                             "commits": len(a["shas"])} for a in accounts.values()),
+                           key=lambda a: -a["commits"]),
+        "repos": rows,
+    }
+
+
+def record_search(run: Run, email: str, found: dict) -> None:
+    """Keep a search's results on its email, and its repos and accounts as
+    entities, so they can be analyzed from the web view."""
+    target = run.upsert(EntityType.EMAIL, email, attrs={"github_search": found},
+                        source=Source(kind="pivot", ref="github"))
+    for a in found["accounts"]:
+        account = run.upsert(EntityType.USERNAME, a["login"],
+                             attrs={"profile": f"https://github.com/{a['login']}",
+                                    "account_id": a.get("id")},
+                             source=Source(kind="pivot", ref="github", detail=email))
+        run.link(target, account, "github_account")
+    for r in found["repos"]:
+        repo = run.upsert(EntityType.REPO, r["repo"],
+                          attrs={"url": f"https://github.com/{r['repo']}", "fork": r["fork"]},
+                          source=Source(kind="pivot", ref="github", detail=email))
+        run.link(target, repo, "committed_to")
+
+
+def _ts(iso: str) -> float:
+    try:
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0

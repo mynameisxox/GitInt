@@ -63,6 +63,9 @@ class Session:
     busy: str | None = None
     pivots: Run = field(default_factory=lambda: Run(target="consensus", kind="consensus"))
     jobs: dict[str, Job] = field(default_factory=dict)
+    # GitHub commit searches on an email, by lowercased address. Their results
+    # go in `pivots`, with Consensus's.
+    searches: dict[str, Job] = field(default_factory=dict)
     analyses: dict[str, Analysis] = field(default_factory=dict)
     config: "Config | None" = None
     # The graph view's layout (cards moved by hand, zones), kept here so a reload
@@ -196,6 +199,49 @@ class Session:
         finally:
             shutil.rmtree(out_dir, ignore_errors=True)
 
+    # ---- GitHub's commit search on an email, from the web view ----
+
+    def search_targets(self) -> dict[str, str]:
+        """Lowercased address -> address, for every email of the session but
+        example and bot ones."""
+        targets = {}
+        for page in list(self.pages):
+            for e in list(page.run.entities.values()):
+                if e.type is EntityType.EMAIL and not (e.attrs.get("example") or e.attrs.get("bot")):
+                    targets[e.value.lower()] = e.value
+        return targets
+
+    def start_github_search(self, target: str) -> Job:
+        """Search GitHub for the commits `target` authored, in the background;
+        raises LookupError or RuntimeError."""
+        value = self.search_targets().get(target.strip().lower())
+        if value is None:
+            raise LookupError("not an email of this session")
+        if self.config is None:
+            raise RuntimeError("GitHub searches are not available in this run")
+        key = value.lower()
+        with self.lock:
+            job = self.searches.get(key)
+            if job and job.state == "running":
+                return job
+            job = self.searches[key] = Job(value)
+        threading.Thread(target=self._github_search, args=(job,), daemon=True).start()
+        return job
+
+    def _github_search(self, job: Job) -> None:
+        from .github import GitHubAPI
+        from .pivot.github_search import record_search, search_email
+
+        try:
+            with self._account_slots:
+                found = search_email(GitHubAPI(self.config.github_token), job.target)
+            with self.lock:
+                record_search(self.pivots, job.target, found)
+                job.found = len(found["repos"])
+                job.state = "done"
+        except Exception as exc:  # the thread must always end the job
+            job.state, job.error = "failed", str(exc) or exc.__class__.__name__
+
 
     # ---- analyses from the web view ----
 
@@ -203,8 +249,9 @@ class Session:
         """Accounts and repos seen in the session (lowercased -> as written): the
         only ones the web view may have analyzed."""
         accounts, repos = {}, {}
-        for page in list(self.pages):
-            for e in list(page.run.entities.values()):
+        # The repos and accounts a GitHub search found are in `pivots`.
+        for run in [p.run for p in list(self.pages)] + [self.pivots]:
+            for e in list(run.entities.values()):
                 login = e.attrs.get("login") if e.type is EntityType.PERSON else (
                     e.value if e.type in (EntityType.ORG, EntityType.USERNAME) else None)
                 if login and _LOGIN.match(login):
