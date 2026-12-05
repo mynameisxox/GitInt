@@ -169,8 +169,6 @@ export interface FrameCard {
   page: number
   pages: number
   query: string
-  /** Rings: drawn as a circle, its cards inside. */
-  round: boolean
 }
 
 /** What Consensus found for one email or username, hanging from its row. */
@@ -209,10 +207,6 @@ export interface ViewOptions {
   detached: Set<string>
   /** Contributors out of their grid since the layout was reset: laid out with the repo's other cards, tidily. */
   pulled: Set<string>
-  /** Contributors per page of a grid, when the layout decides it (rings: the room on the ring). */
-  pageSizes?: Map<string, number>
-  /** Rings: grids are drawn as circles. */
-  round?: boolean
   /** Analyses clicked but not reported by GitInt yet, by "account:login" or "repo:owner/name". */
   analyzing: Map<string, { kind: Analysis["kind"]; target: string; parent: string | null }>
 }
@@ -548,10 +542,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         const frameId = `frame:${main.id}:contributors`
         const query = fold((opts.filters.get(frameId) ?? "").trim())
         const matching = query ? loose.filter((p) => matches(cards.get(p.id), query)) : loose
-        const size = opts.pageSizes?.get(frameId) ?? PAGE_SIZE
-        const pages = Math.max(1, Math.ceil(matching.length / size))
+        const pages = Math.max(1, Math.ceil(matching.length / PAGE_SIZE))
         const at = Math.min(Math.max(0, opts.pages.get(frameId) ?? 0), pages - 1)
-        const shown = matching.slice(at * size, (at + 1) * size).map((p) => p.id)
+        const shown = matching.slice(at * PAGE_SIZE, (at + 1) * PAGE_SIZE).map((p) => p.id)
         cards.set(frameId, {
           kind: "frame",
           id: frameId,
@@ -561,7 +554,6 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
           page: at,
           pages,
           query: opts.filters.get(frameId) ?? "",
-          round: Boolean(opts.round),
         })
         const frame = place(frameId, node)
         frame.grid = shown

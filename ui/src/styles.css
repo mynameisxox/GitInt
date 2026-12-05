@@ -359,24 +359,6 @@
   inset: 6px;
   border-radius: 13px;
 }
-/* Rings: a grid is an arc. Only the arc itself and its header take the pointer, not the rest of its box. */
-.react-flow__node:has(> .frame.arc) {
-  pointer-events: none;
-}
-.frame.arc .membrane path,
-.frame.arc > div {
-  pointer-events: auto;
-}
-.frame.arc .membrane path {
-  stroke-linejoin: round;
-}
-.react-flow__node.dropzone > .frame.arc::after {
-  display: none;
-}
-.react-flow__node.dropzone > .frame.arc .membrane path {
-  stroke-dasharray: 5 4;
-}
-
 /* ---- inside cards ---- */
 
 /* Consensus results come in one after the other. */

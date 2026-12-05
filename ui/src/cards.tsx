@@ -36,7 +36,7 @@ import type {
   Target,
   Work,
 } from "./model"
-import { arcs, CARD_WIDTH, FRAME_HEADER, wideHead, type Arc } from "./layout"
+import { CARD_WIDTH, FRAME_HEADER, wideHead } from "./layout"
 import { fmt } from "./model"
 import { outline, register, unregister } from "./membrane"
 import { ConsensusMark, ForkMark } from "./icons"
@@ -652,39 +652,14 @@ function Frame({ card, actions, width, height }: { card: FrameCard; actions: Car
   const path = useRef<SVGPathElement>(null)
   useLayoutEffect(() => {
     const el = path.current
-    if (el && width && height && !card.round) register(card.id, el, width, height)
-  }, [card.id, card.round, width, height])
+    if (el && width && height) register(card.id, el, width, height)
+  }, [card.id, width, height])
   useEffect(() => {
     const el = path.current
     return () => {
       if (el) unregister(card.id, el)
     }
   }, [card.id])
-  const arc = card.round ? arcs.get(card.id) : undefined
-  if (card.round) {
-    // Rings: an arc of the ring, its header at one end, its cards along it (see arcFill in layout.ts).
-    // Its box may change size before the layout does (on its way in): the arc stretches to it.
-    if (!arc) return <div style={{ width, height }} className="frame arc" />
-    const sx = width / arc.width
-    const sy = height / arc.height
-    return (
-      <div style={{ width, height }} className="frame arc">
-        <svg aria-hidden="true" className="membrane pointer-events-none absolute inset-0 -z-10 overflow-visible" width={width} height={height}>
-          <path d={arcPath(arc, sx, sy)} />
-        </svg>
-        <Handles />
-        <div
-          style={{ left: arc.head.x * sx, top: arc.head.y * sy, width: arc.head.width, height: FRAME_HEADER }}
-          className="absolute flex flex-col items-center justify-center"
-        >
-          <FrameHeader card={card} actions={actions} round />
-          {card.matches === 0 ? (
-            <p className="absolute top-full w-max max-w-[300px] text-center text-caption text-pretty text-fg-subtle">No contributor matches “{card.query.trim()}”.</p>
-          ) : null}
-        </div>
-      </div>
-    )
-  }
   return (
     <div style={{ width, height }} className="frame rounded-[18px]">
       {/* The outline gives when a card leaves: see membrane.ts. */}
@@ -702,47 +677,18 @@ function Frame({ card, actions, width, height }: { card: FrameCard; actions: Car
   )
 }
 
-/** An arc's outline: along the outside, back along the inside, its corners rounded. */
-function arcPath(a: Arc, sx: number, sy: number) {
-  const k = Math.min(ARC_CORNER, (a.outer - a.inner) / 2, (a.inner * (a.to - a.from)) / 2)
-  const pt = (rho: number, t: number) => `${(a.cx + rho * Math.cos(t)) * sx} ${(a.cy + rho * Math.sin(t)) * sy}`
-  const large = a.to - a.from > Math.PI ? 1 : 0
-  const o = k / a.outer
-  const i = k / a.inner
-  return [
-    `M ${pt(a.outer, a.from + o)}`,
-    `A ${a.outer * sx} ${a.outer * sy} 0 ${large} 1 ${pt(a.outer, a.to - o)}`,
-    `Q ${pt(a.outer, a.to)} ${pt(a.outer - k, a.to)}`,
-    `L ${pt(a.inner + k, a.to)}`,
-    `Q ${pt(a.inner, a.to)} ${pt(a.inner, a.to - i)}`,
-    `A ${a.inner * sx} ${a.inner * sy} 0 ${large} 0 ${pt(a.inner, a.from + i)}`,
-    `Q ${pt(a.inner, a.from)} ${pt(a.inner + k, a.from)}`,
-    `L ${pt(a.outer - k, a.from)}`,
-    `Q ${pt(a.outer, a.from)} ${pt(a.outer, a.from + o)}`,
-    "Z",
-  ].join(" ")
-}
-
-/**
- * How round an arc's corners are. A corner is a parabola from k along one edge to k along the
- * other: it cuts k / 4 into the corner, short of the cards, at least ARC_PAD (28) in from both edges.
- */
-const ARC_CORNER = 100
-
 /** A grid's title and count, its filter past six cards, its pages when it has more than one. */
-function FrameHeader({ card, actions, round }: { card: FrameCard; actions: CardActions; round?: boolean }) {
+function FrameHeader({ card, actions }: { card: FrameCard; actions: CardActions }) {
   const paged = card.pages > 1
   const filtered = card.query.trim() !== ""
   return (
-    <div className={`flex w-full items-center gap-2 ${round ? "justify-center" : ""}`}>
+    <div className="flex w-full items-center gap-2">
       <Users aria-hidden="true" className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
       <span className="font-semibold text-fg">{card.title}</span>
       <span className="tabular text-fg-subtle">{filtered ? `${fmt(card.matches)} of ${fmt(card.total)}` : fmt(card.total)}</span>
       {wideHead(card.total) ? (
         <label
-          className={`nodrag flex h-7 items-center gap-1.5 rounded-lg bg-ink/[0.05] px-2 text-fg-subtle focus-within:bg-ink/[0.08] focus-within:text-fg-muted ${
-            round ? "ml-2 w-44" : "ml-auto w-48"
-          }`}
+          className="nodrag ml-auto flex h-7 w-48 items-center gap-1.5 rounded-lg bg-ink/[0.05] px-2 text-fg-subtle focus-within:bg-ink/[0.08] focus-within:text-fg-muted"
         >
           <Search aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={2} />
           <input

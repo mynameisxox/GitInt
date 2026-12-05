@@ -24,7 +24,6 @@ import {
   Maximize,
   Minus,
   Moon,
-  Network,
   Plus,
   Regex,
   Save,
@@ -50,11 +49,11 @@ import {
   type SessionState,
 } from "./api"
 import { buildView, type TreeNode, type View } from "./model"
-import { arcs, CARD_WIDTH, layout, onArc, type Arrangement, type Point, type Size } from "./layout"
+import { CARD_WIDTH, layout, type Point, type Size } from "./layout"
 import { CardView, type CardActions, type CardNode } from "./cards"
 import { useMotion } from "./motion"
 import { FloatingEdge } from "./edges"
-import { GitHubMark, RingsMark } from "./icons"
+import { GitHubMark } from "./icons"
 import * as membrane from "./membrane"
 import { DrawZone, isZoneColor, ZONE_INSET, ZONE_TOP, ZoneBar, zoneAt, ZoneLayer, type Live, type Rect, type Zone, type ZoneColor, type ZoneHandlers } from "./zones"
 
@@ -104,7 +103,7 @@ interface Structure {
   key: string
 }
 
-function structureOf(view: View | null, arrangement: Arrangement): Structure {
+function structureOf(view: View | null): Structure {
   const s: Structure = { ids: [], edges: [], parent: new Map(), children: new Map(), frameOf: new Map(), depth: new Map(), key: "" }
   if (!view) return s
   const shape: string[] = []
@@ -141,14 +140,14 @@ function structureOf(view: View | null, arrangement: Arrangement): Structure {
   for (const c of view.cross)
     if (known.has(c.src) && known.has(c.dst))
       s.edges.push({ id: `x:${c.src}->${c.dst}`, source: c.src, target: c.dst, type: "float", label: c.rel, className: "cross" })
-  s.key = `${arrangement}:${shape.join(";")}`
+  s.key = shape.join(";")
   return s
 }
 
 const add = (a: Point, b?: Point): Point => (b ? { x: a.x + b.x, y: a.y + b.y } : a)
 const sub = (a: Point, b: Point): Point => ({ x: a.x - b.x, y: a.y - b.y })
 
-/** One layout's placement by hand: what Tidy up forgets. */
+/** The placement by hand: what Tidy up forgets. */
 interface Placement {
   offsets: Map<string, Point>
   detached: Map<string, Point>
@@ -156,14 +155,23 @@ interface Placement {
   viewport: Viewport
 }
 
+type SavedPlacement = { offsets: [string, Point][]; detached: [string, Point][]; pulled: string[]; viewport: Viewport }
+
 /** The layout as GitInt keeps it, for a reload or a save. */
 interface SavedLayout {
-  v: 1
-  arrangement: Arrangement
-  layouts: Partial<Record<Arrangement, { offsets: [string, Point][]; detached: [string, Point][]; pulled: string[]; viewport: Viewport }>>
+  v: 2
+  placement: SavedPlacement
   zones: Zone[]
   /** Each grid's page and filter. */
   grids?: { pages: [string, number][]; filters: [string, string][] }
+}
+
+/** Before v2, a save held two layouts: stacked, and rings (gone since). Only the stacked one is read. */
+interface SavedLayoutV1 {
+  v: 1
+  layouts?: { stack?: SavedPlacement }
+  zones?: Zone[]
+  grids?: SavedLayout["grids"]
 }
 
 const isPoint = (p: unknown): p is Point => !!p && typeof (p as Point).x === "number" && typeof (p as Point).y === "number"
@@ -171,22 +179,20 @@ const isPoint = (p: unknown): p is Point => !!p && typeof (p as Point).x === "nu
 /** A layout GitInt handed back, checked: anything odd in it is left out. */
 function readLayout(
   raw: unknown,
-): { arrangement: Arrangement; layouts: Map<Arrangement, Placement>; zones: Zone[]; pages: Map<string, number>; filters: Map<string, string> } | null {
-  const l = raw as Partial<SavedLayout> | null
-  if (!l || l.v !== 1) return null
-  const layouts = new Map<Arrangement, Placement>()
-  for (const a of ["stack", "rings"] as const) {
-    const p = l.layouts?.[a]
-    if (!p) continue
-    const pairs = (xs: unknown) => (Array.isArray(xs) ? xs.filter((x): x is [string, Point] => Array.isArray(x) && typeof x[0] === "string" && isPoint(x[1])) : [])
-    const v = p.viewport
-    layouts.set(a, {
-      offsets: new Map(pairs(p.offsets)),
-      detached: new Map(pairs(p.detached)),
-      pulled: new Set(Array.isArray(p.pulled) ? p.pulled.filter((x) => typeof x === "string") : []),
-      viewport: v && isPoint(v) && typeof v.zoom === "number" ? v : { x: 0, y: 0, zoom: 1 },
-    })
-  }
+): { placement: Placement | null; zones: Zone[]; pages: Map<string, number>; filters: Map<string, string> } | null {
+  const l = raw as Partial<SavedLayout> | Partial<SavedLayoutV1> | null
+  if (!l || (l.v !== 1 && l.v !== 2)) return null
+  const p = l.v === 2 ? (l as Partial<SavedLayout>).placement : (l as Partial<SavedLayoutV1>).layouts?.stack
+  const pairs = (xs: unknown) => (Array.isArray(xs) ? xs.filter((x): x is [string, Point] => Array.isArray(x) && typeof x[0] === "string" && isPoint(x[1])) : [])
+  const v = p?.viewport
+  const placement: Placement | null = p
+    ? {
+        offsets: new Map(pairs(p.offsets)),
+        detached: new Map(pairs(p.detached)),
+        pulled: new Set(Array.isArray(p.pulled) ? p.pulled.filter((x) => typeof x === "string") : []),
+        viewport: v && isPoint(v) && typeof v.zoom === "number" ? v : { x: 0, y: 0, zoom: 1 },
+      }
+    : null
   const zones = (Array.isArray(l.zones) ? l.zones : [])
     .filter((z) => z && typeof z.id === "string" && isPoint(z) && typeof z.width === "number" && typeof z.height === "number")
     .map((z) => ({
@@ -202,8 +208,7 @@ function readLayout(
   const entries = <T,>(xs: unknown, ok: (v: unknown) => v is T) =>
     Array.isArray(xs) ? xs.filter((x): x is [string, T] => Array.isArray(x) && typeof x[0] === "string" && ok(x[1])) : []
   return {
-    arrangement: l.arrangement === "rings" ? "rings" : "stack",
-    layouts,
+    placement,
     zones,
     pages: new Map(entries(l.grids?.pages, (v): v is number => typeof v === "number" && v >= 0)),
     filters: new Map(entries(l.grids?.filters, (v): v is string => typeof v === "string")),
@@ -227,13 +232,8 @@ function Graph() {
   const [detached, setDetached] = useState<Map<string, Point>>(new Map())
   /** Cards dragged out of a grid, then tidied up by a reset: they stay out, laid out with the rest. */
   const [pulled, setPulled] = useState<Set<string>>(new Set())
-  // Stacked (left to right, each page's cards under it) or rings around the first page: stacked unless changed, remembered.
-  const [arrangement, setArrangement] = useState<Arrangement>(() =>
-    localStorage.getItem("gitint.arrangement") === "rings" ? "rings" : "stack",
-  )
-  useEffect(() => localStorage.setItem("gitint.arrangement", arrangement), [arrangement])
-  /** Rings: contributors per page of each grid, as many as its arc holds. */
-  const [pageSizes, setPageSizes] = useState<Map<string, number>>(new Map())
+  // The rings layout is gone: forget it was picked.
+  useEffect(() => localStorage.removeItem("gitint.arrangement"), [])
   /** The card under the pointer: its links stand out, faint cross links included. */
   const [hovered, setHovered] = useState<string | null>(null)
   const [version, setVersion] = useState(0)
@@ -290,10 +290,10 @@ function Graph() {
   const flow = useReactFlow()
 
   const view: View | null = useMemo(
-    () => (state ? buildView(state, { pages, filters, pending, analyzing, detached: new Set(detached.keys()), pulled, pageSizes: arrangement === "rings" ? pageSizes : undefined, round: arrangement === "rings" }) : null),
-    [state, pages, filters, pending, analyzing, detached, pulled, pageSizes, arrangement],
+    () => (state ? buildView(state, { pages, filters, pending, analyzing, detached: new Set(detached.keys()), pulled }) : null),
+    [state, pages, filters, pending, analyzing, detached, pulled],
   )
-  const structure = useMemo(() => structureOf(view, arrangement), [view, arrangement])
+  const structure = useMemo(() => structureOf(view), [view])
 
   // Targets clicked but not yet reported by GitInt.
   useEffect(() => {
@@ -418,8 +418,6 @@ function Graph() {
     return ready && structure.ids.length ? parts.join(",") : null
   }, [nodes, structure, version, pinsKey])
 
-  const sizeSeen = useRef(new Map<string, Set<number>>())
-  const settled = useRef(new Map<string, number>())
   const lastPages = useRef(0)
   const fitted = useRef(false)
 
@@ -427,23 +425,7 @@ function Graph() {
     if (!signature || !view) return
     const sizes = new Map<string, Size>()
     for (const n of nodes) if (n.measured?.width) sizes.set(n.id, { width: n.measured.width, height: n.measured.height! })
-    const { positions, frames, pageSizes: fit } = layout(view.roots, (id) => sizes.get(id), (id) => detached.get(id), arrangement)
-    // A grid's page as long as its arc: it settles in a step or two, never back and forth.
-    // Per filter: another filter, another grid to settle; back to a filter, back to its size.
-    const seenKey = (id: string) => `${id}|${filters.get(id) ?? ""}`
-    const next = new Map<string, number>()
-    for (const [id, n] of fit) {
-      const key = seenKey(id)
-      const seen = sizeSeen.current.get(key) ?? new Set<number>()
-      // A size not seen yet for it: take it. One seen before: back and forth, keep the one it settled on.
-      if (!seen.has(n)) {
-        seen.add(n)
-        sizeSeen.current.set(key, seen)
-        settled.current.set(key, n)
-      }
-      next.set(id, settled.current.get(key) ?? n)
-    }
-    if (next.size !== pageSizes.size || [...next].some(([id, n]) => pageSizes.get(id) !== n)) setPageSizes(next)
+    const { positions, frames } = layout(view.roots, (id) => sizes.get(id), (id) => detached.get(id))
 
     // The layout's places plus the moves made by hand, inherited down the tree. A
     // card pinned to a zone is where the zone holds it, and what hangs from it follows.
@@ -471,11 +453,11 @@ function Graph() {
         lastPages.current = pagesNow.length
         // As it was left, if GitInt kept it (a reload, an opened save).
         if (savedViewport.current) flow.setViewport(savedViewport.current)
-        else frameStart(flow, targets, sizes, pagesNow, arrangement)
+        else frameStart(flow, targets, pagesNow)
         savedViewport.current = null
         // Zones from before their cards kept clear of the head: fitted now that the cards have their size.
         setZones((zs) => {
-          const fitted = zs.map(fitZone)
+          const fitted = zs.map((z) => fitZone(z))
           return JSON.stringify(fitted) === JSON.stringify(zs) ? zs : fitted
         })
         return
@@ -590,12 +572,10 @@ function Graph() {
     const n = flow.getNode(id)
     return { x: p.x + (n?.measured?.width ?? CARD_WIDTH) / 2, y: p.y + (n?.measured?.height ?? 120) / 2 }
   }
-  /** Whether a point is on a grid (its arc, in rings), or this close to it. */
+  /** Whether a point is on a grid, or this close to it. */
   const onFrame = (p: Point, frameId: string, margin = 0) => {
     const r = frameRect(frameId)
     if (!r) return false
-    const a = arrangement === "rings" ? arcs.get(frameId) : undefined
-    if (a) return onArc(a, ((p.x - r.x) * a.width) / (r.width || 1), ((p.y - r.y) * a.height) / (r.height || 1), margin)
     return p.x >= r.x - margin && p.x <= r.x + r.width + margin && p.y >= r.y - margin && p.y <= r.y + r.height + margin
   }
 
@@ -634,10 +614,7 @@ function Graph() {
     if (d.followers.size) motion.move(new Map([...d.followers].map(([id, p]) => [id, add(p, delta)])))
     const c = centerOf(node.id, node.position)
     const f = d.frame ? frameRect(d.frame) : null
-    if (d.frame && arrangement === "rings") {
-      // An arc: a card is out once its middle is well past its edge.
-      d.outside = !onFrame(c, d.frame, 40)
-    } else if (d.frame && f) {
+    if (d.frame && f) {
       // The grid's outline wraps the card on its way out and holds it, until the
       // card is far enough out to break free.
       const n = flow.getNode(node.id)
@@ -669,28 +646,27 @@ function Graph() {
 
   /** Pins a card to a zone, there (out of any other). */
   const pinTo = (zone: string, id: string, at: Point) => {
-    setZones((zs) => zs.map((z) => (z.id === zone ? fitZone({ ...z, members: { ...z.members, [id]: sub(at, z) } }) : { ...z, members: without(z.members, [id]) })))
+    setZones((zs) => zs.map((z) => (z.id === zone ? fitZone({ ...z, members: { ...z.members, [id]: sub(at, z) } }, [id]) : { ...z, members: without(z.members, [id]) })))
   }
   /**
-   * Its cards under its head and in from its edges: a card in the way moves (it
-   * glides there), and the zone grows if it has to, so its title, colors and bin
-   * always show.
+   * A zone is as big as it was drawn or resized, never bigger by itself. Its cards
+   * stay under its head and in from its left edge, so its title, colors and bin
+   * always show: a card in the way glides there. The ones just put in it (`placing`)
+   * are kept in from its right and bottom edges too, as far as they fit; a card
+   * that grows afterwards may stick out of it.
    */
-  const fitZone = (z: Zone): Zone => {
-    let width = z.width
-    let height = z.height
+  const fitZone = (z: Zone, placing: string[] = []): Zone => {
     const members: Record<string, Point> = {}
     for (const [id, p] of Object.entries(z.members)) {
-      const n = flow.getNode(id)
-      const w = n?.measured?.width ?? n?.width ?? CARD_WIDTH
-      const h = n?.measured?.height ?? n?.height ?? 120
-      const q = { x: Math.max(p.x, ZONE_INSET), y: Math.max(p.y, ZONE_TOP) }
-      members[id] = q
-      if (!n) continue
-      width = Math.max(width, q.x + w + ZONE_INSET)
-      height = Math.max(height, q.y + h + ZONE_INSET)
+      let { x, y } = p
+      const n = placing.includes(id) ? flow.getNode(id) : undefined
+      if (n) {
+        x = Math.min(x, z.width - (n.measured?.width ?? n.width ?? CARD_WIDTH) - ZONE_INSET)
+        y = Math.min(y, z.height - (n.measured?.height ?? n.height ?? 120) - ZONE_INSET)
+      }
+      members[id] = { x: Math.max(x, ZONE_INSET), y: Math.max(y, ZONE_TOP) }
     }
-    return { ...z, width, height, members }
+    return { ...z, members }
   }
   /** Unpins cards; they stay where they are, as if moved there by hand. */
   const unpin = (ids: string[], at: (id: string) => Point | undefined) => {
@@ -730,7 +706,7 @@ function Graph() {
 
     if (d.frame) {
       // Let go while still held: the outline pulls it back into the grid.
-      if (!d.outside && arrangement !== "rings") membrane.letGo(d.frame)
+      if (!d.outside) membrane.letGo(d.frame)
       const repo = structure.parent.get(d.frame)
       const repoAt = repo ? flow.getNode(repo)?.position : undefined
       if (d.outside && repo && repoAt) {
@@ -801,29 +777,6 @@ function Graph() {
     persist()
   }
 
-  /** Each layout's placement by hand and view, kept while the other one is shown. */
-  const kept = useRef(new Map<Arrangement, Placement>())
-
-  /** To the other layout, as it was left: only Tidy up puts every card back in place. */
-  const switchArrangement = () => {
-    const next: Arrangement = arrangement === "stack" ? "rings" : "stack"
-    kept.current.set(arrangement, { offsets: new Map(offsets.current), detached, pulled, viewport: flow.getViewport() })
-    const back = kept.current.get(next)
-    if (back) {
-      offsets.current = new Map(back.offsets)
-      setDetached(back.detached)
-      setPulled(back.pulled)
-      // Along with the cards, which go back to where they were.
-      flow.setViewport(back.viewport, { duration: 600 })
-    } else {
-      // First time there: a clean layout, cards pulled out of a grid stay out.
-      offsets.current = new Map()
-      if (detached.size) setPulled((m) => new Set([...m, ...detached.keys()]))
-      setDetached(new Map())
-    }
-    setArrangement(next)
-  }
-
   // ---- zones ----
 
   const createZone = (rect: Rect) => {
@@ -841,7 +794,7 @@ function Graph() {
       if (c.x >= rect.x && c.x <= rect.x + rect.width && c.y >= rect.y && c.y <= rect.y + rect.height) members[nid] = sub(at, rect)
     }
     const ids = Object.keys(members)
-    setZones((zs) => [...zs.map((z) => ({ ...z, members: without(z.members, ids) })), fitZone({ id, ...rect, color: zoneColor, title: "", members })])
+    setZones((zs) => [...zs.map((z) => ({ ...z, members: without(z.members, ids) })), fitZone({ id, ...rect, color: zoneColor, title: "", members }, ids)])
     setDrawing(false)
     setEditingZone(id)
     if (ids.length) flashZone(id)
@@ -938,13 +891,11 @@ function Graph() {
       .then((raw) => {
         const l = gone ? null : readLayout(raw)
         if (!l) return
-        const cur = l.layouts.get(l.arrangement)
+        const cur = l.placement
         offsets.current = new Map(cur?.offsets ?? [])
         setDetached(new Map(cur?.detached ?? []))
         setPulled(new Set(cur?.pulled ?? []))
         savedViewport.current = cur?.viewport ?? null
-        for (const [a, p] of l.layouts) if (a !== l.arrangement) kept.current.set(a, p)
-        setArrangement(l.arrangement)
         setZones(l.zones)
         setPages(l.pages)
         setFilters(l.filters)
@@ -959,15 +910,12 @@ function Graph() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const latest = useRef({ arrangement, detached, pulled, zones, pages, filters })
-  latest.current = { arrangement, detached, pulled, zones, pages, filters }
+  const latest = useRef({ detached, pulled, zones, pages, filters })
+  latest.current = { detached, pulled, zones, pages, filters }
   const layoutNow = (): SavedLayout => {
-    const { arrangement: a, detached: det, pulled: pul, zones: zs, pages: pg, filters: fl } = latest.current
-    const pack = (p: Placement) => ({ offsets: [...p.offsets], detached: [...p.detached], pulled: [...p.pulled], viewport: p.viewport })
-    const layouts: SavedLayout["layouts"] = {}
-    for (const [k, p] of kept.current) layouts[k] = pack(p)
-    layouts[a] = pack({ offsets: offsets.current, detached: det, pulled: pul, viewport: flow.getViewport() })
-    return { v: 1, arrangement: a, layouts, zones: zs, grids: { pages: [...pg], filters: [...fl] } }
+    const { detached: det, pulled: pul, zones: zs, pages: pg, filters: fl } = latest.current
+    const placement = { offsets: [...offsets.current], detached: [...det], pulled: [...pul], viewport: flow.getViewport() }
+    return { v: 2, placement, zones: zs, grids: { pages: [...pg], filters: [...fl] } }
   }
   const persistTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   /** Sends the layout to GitInt a moment after the last change (once the first layout is done). */
@@ -983,7 +931,7 @@ function Graph() {
   useEffect(() => {
     persist()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zones, detached, pulled, arrangement, pages, filters])
+  }, [zones, detached, pulled, pages, filters])
 
   const save = async (name: string | null, replace: boolean) => {
     await flushLayout()
@@ -1066,19 +1014,8 @@ function Graph() {
                 <MapButton title="Show everything" body="Every card in view at once" onClick={() => flow.fitView({ padding: 0.08, duration: 400 })}>
                   <Maximize aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
                 </MapButton>
-                <MapButton title="Tidy up" body="Every card back to a clean place, in this layout" onClick={resetLayout}>
+                <MapButton title="Tidy up" body="Every card back to a clean place. Cards in a zone stay there." onClick={resetLayout}>
                   <LayoutDashboard aria-hidden="true" className="size-3.5" strokeWidth={1.75} />
-                </MapButton>
-                <MapButton
-                  title={arrangement === "stack" ? "Rings layout" : "Stacked layout"}
-                  body={
-                    arrangement === "stack"
-                      ? "Cards around the first page. Each layout keeps where you put its cards."
-                      : "Pages left to right, their cards under them. Each layout keeps where you put its cards."
-                  }
-                  onClick={switchArrangement}
-                >
-                  {arrangement === "rings" ? <Network aria-hidden="true" className="size-3.5" strokeWidth={1.75} /> : <RingsMark className="size-3.5" />}
                 </MapButton>
               </div>
             </Panel>
@@ -1137,9 +1074,7 @@ function MapButton({ title, body, onClick, children }: { title: string; body: st
 function frameStart(
   flow: ReturnType<typeof useReactFlow>,
   positions: Map<string, Point>,
-  sizes: Map<string, Size>,
   pages: Page[],
-  arrangement: Arrangement,
 ) {
   const bounds = flow.getNodesBounds([...flow.getNodes()])
   const el = document.querySelector(".react-flow") as HTMLElement | null
@@ -1152,12 +1087,6 @@ function frameStart(
   }
   const start = positions.get(pages[0]?.id ?? "") ?? { x: 0, y: 0 }
   const zoom = 0.8
-  if (arrangement === "rings") {
-    // The first page in the middle, what hangs from it all around.
-    const s = sizes.get(pages[0]?.id ?? "") ?? { width: CARD_WIDTH, height: 240 }
-    flow.setCenter(start.x + s.width / 2, start.y + s.height / 2, { zoom: Math.max(fit, 0.55) })
-    return
-  }
   flow.setViewport({ x: 48 - start.x * zoom, y: 40 - start.y * zoom, zoom })
 }
 
