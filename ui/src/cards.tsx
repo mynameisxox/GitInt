@@ -487,22 +487,23 @@ function SameKey({ others, actions }: { others: PersonCard["sameKeyAs"]; actions
   return (
     <div className="mx-3.5 mb-3 flex gap-2 rounded-lg bg-danger-soft px-2.5 py-2 text-caption text-danger" role="note">
       <KeyRound aria-hidden="true" className="mt-px size-3.5 shrink-0" strokeWidth={2} />
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         {others.map((o) => (
-          <div key={o.label} className="flex flex-wrap items-baseline gap-x-1">
-            <span>Same signing key as</span>
+          <div
+            key={o.label}
+            className="truncate"
+            title={`Same signing key (${o.key}) as ${o.login ? `@${o.login}` : o.label}: most likely the same person behind both accounts`}
+          >
+            Same signing key as{" "}
             <button
               type="button"
               onClick={() => actions.focus([`person:${o.label.toLowerCase()}`])}
               className="nodrag font-semibold underline-offset-2 hover:underline"
-              title={`Show ${o.login ? `@${o.login}` : o.label}'s card`}
             >
               {o.login ? `@${o.login}` : o.label}
             </button>
-            <span className="font-mono text-[0.68rem] opacity-80">{o.key}</span>
           </div>
         ))}
-        <div className="text-danger/80">Most likely the same person behind both accounts</div>
       </div>
     </div>
   )
