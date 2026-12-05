@@ -40,11 +40,15 @@ A GitHub token is optional but recommended (60 requests per hour without one): G
 
 ```sh
 gitint repo owner/repo     # contributors from every branch, tag and pull request, and leaked secrets
-gitint user some-login     # profile, emails (public, GPG keys, commits), SSH keys, orgs, followers, repos
+gitint user some-login     # profile, links, emails (public, GPG keys, commits, gists), keys, orgs, followers, repos, gists
 gitint org some-org        # profile, public members and repos
 ```
 
-Any github.com link works too. Each run ends with a menu to pivot: analyze a contributor or the owner, a follower, a member or a repo, scan a user's repos for secrets, or look up emails and usernames with [Consensus](https://github.com/OSINT-Experts-Society/Consensus-OSINT), in **fast** (300 sites, ~20 s) or **deep** mode (~9,400 checks, ~6 min). `Ctrl+C` goes back one level, then quits. `gitint -h <command>` lists every option.
+Any github.com link works too.
+
+Contributors are matched across their names and addresses: the same signing key (GPG or SSH, read from the commits themselves) makes one contributor out of several identities, and a renamed account is found again from the id in its old `<id>+<login>@users.noreply.github.com` address (the old login shows as *Formerly*). A user's page also lists the accounts they link to (GitHub's social accounts, their bio and profile README), their gists (cloned: their emails join the others, TruffleHog and Gitleaks scan them when installed), and when they commit, as a week of hours in their own local time.
+
+Each run ends with a menu to pivot: analyze a contributor or the owner, a follower, a member or a repo, scan a user's repos for secrets, or look up emails and usernames with [Consensus](https://github.com/OSINT-Experts-Society/Consensus-OSINT), in **fast** (300 sites, ~20 s) or **deep** mode (~9,400 checks, ~6 min). `Ctrl+C` goes back one level, then quits. `gitint -h <command>` lists every option.
 
 ## Graph view
 
@@ -55,6 +59,8 @@ While GitInt runs, a local page shows everything explored as a graph and follows
 <img alt="Analyzing a repo from a user's list" src="docs/media/analyze.gif" width="820">
 
 **Consensus** on an email or username: what it finds gets a card of its own.
+
+**GitHub** on an email (the GitHub mark next to its Consensus button): every public commit it authored, through GitHub's commit search. The repos it was used in join the owner's *Repositories* card, their own with the commit count, the others in a section of their own, copies of a repo folded into it.
 
 <img alt="A Consensus lookup on a username" src="docs/media/consensus.gif" width="820">
 
