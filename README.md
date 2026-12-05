@@ -39,22 +39,32 @@ A GitHub token is optional but recommended (60 requests per hour without one): G
 ## Usage
 
 ```sh
-gitint repo owner/repo     # contributors, their emails and keys, leaked secrets
-gitint user some-login     # profile, links, emails, keys, orgs, followers, repos, gists
-gitint org some-org        # profile, public members and repos
+gitint repo owner/repo     # contributors, their emails and signing keys, leaked secrets
+gitint user some-login     # emails, linked accounts, repos their emails touched, gists, commit hours
+gitint org some-org        # profile, linked accounts, public members and repos
 ```
 
 Any github.com link works too.
 
-### What it finds
+### Repos
 
-- **Every contributor**: from every branch, tag and pull request, with their names, emails, timezones and signing keys.
-- **One person, one card**: identities signing with the same GPG or SSH key become one contributor, and renamed accounts are found again under their current login.
-- **Two accounts, one key**: flagged in red, most likely the same person behind both.
-- **Leaked secrets**: anywhere in a repo's history, and in a user's gists.
-- **Where their emails show up**: every public repo each address committed to, beyond their own.
-- **Their other accounts**: X, LinkedIn, Mastodon… from their profile, bio and README.
-- **When they commit**: a week of hours, in their own local time.
+- **Every contributor**, from every branch, tag and pull request: names, emails, commit timezones, who owns the repo and who made the first commit.
+- **Signing keys** (GPG and SSH) read straight from the commits: the names and addresses one person signs with become a single contributor.
+- **Two GitHub accounts, one key**: flagged in red on both cards and linked in red, most likely the same person behind both.
+- **Renamed accounts** found again under their current login, their old login kept as a username to pivot on. Deleted accounts are marked.
+- **Leaked secrets** anywhere in the history, with TruffleHog and Gitleaks: grouped by key, each linked to the exact line on GitHub. `--verify` checks whether they still work.
+- **Your own regex** over the whole history with `--grep`.
+
+### Accounts
+
+- **Emails from everywhere**: public profile, GPG keys, commits in their repos, profile README and gists.
+- **Every repo their emails committed to**: GitHub's commit search on each address finds where it was used beyond their own repos, copies of a project folded together.
+- **Their other accounts**: X, LinkedIn, Bluesky, Mastodon, YouTube, Reddit, Hack The Box, Keybase and more, declared on GitHub or linked from their bio and profile README.
+- **Gists** listed and cloned: their commit emails join the others, and they are scanned for secrets.
+- **When they commit**: a heatmap of weekdays and hours in their own local time, to read their timezone and habits.
+- **Former logins**, recovered from their old noreply addresses.
+- **Profile and network**: SSH and GPG keys, organizations, followers and following, repos.
+- **Organizations**: public members, repos, linked accounts, emails from the organization's profile README.
 
 ### Pivot
 
