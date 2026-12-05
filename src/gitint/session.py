@@ -260,19 +260,19 @@ class Session:
         from .collect.user import analyze_user
         from .github import GitHubAPI
 
-        api = GitHubAPI(self.config.github_token)
-        profile = api.user(job.target)
-        if profile.get("type") == "Organization":
-            run = Run(target=job.target, kind="org")
-            name = analyze_org(run, job.target, api, max_repos=MAX_REPOS)
-            self.add("org", name, run, job.parent)
-        else:
-            run = Run(target=job.target, kind="user")
-            analyze_user(run, job.target, api, max_repos=MAX_REPOS, profile=profile,
-                         trufflehog=external.TOOLS["trufflehog"].path(),
-                         gitleaks=external.TOOLS["gitleaks"].path(),
-                         emails=self.emails_of(job.target))
-            self.add("user", run.meta["users"][-1], run, job.parent)
+        with GitHubAPI(self.config.github_token) as api:
+            profile = api.user(job.target)
+            if profile.get("type") == "Organization":
+                run = Run(target=job.target, kind="org")
+                name = analyze_org(run, job.target, api, max_repos=MAX_REPOS)
+                self.add("org", name, run, job.parent)
+            else:
+                run = Run(target=job.target, kind="user")
+                analyze_user(run, job.target, api, max_repos=MAX_REPOS, profile=profile,
+                             trufflehog=external.TOOLS["trufflehog"].path(),
+                             gitleaks=external.TOOLS["gitleaks"].path(),
+                             emails=self.emails_of(job.target))
+                self.add("user", run.meta["users"][-1], run, job.parent)
 
     def emails_of(self, login: str) -> list[str]:
         """The addresses the session already ties to an account: its commits in
@@ -297,28 +297,29 @@ class Session:
         from .scan.secrets import scan_secrets
 
         cfg = self.config
-        api = GitHubAPI(cfg.github_token)
-        ref = parse_repo_url(job.target)
-        meta = api.repo(ref)
-        if meta.get("message") == "Not Found":
-            raise LookupError(f"repository not found: {ref.full}")
-        light = (meta.get("size") or 0) / 1024 > cfg.large_repo_mb
-        run = Run(target=ref.full, kind="repo")
-        clone = clone_repo(ref, cfg.cache_dir, light=light,
-                           include_pr_refs=count_pr_refs(ref) <= PR_REFS_LIMIT)
-        try:
-            analyze_repo(run, ref, clone, api, grep_patterns=[job.grep] if job.grep else None)
-            th, gl = external.TOOLS["trufflehog"].path(), external.TOOLS["gitleaks"].path()
-            if light:
-                run.meta["secrets_skipped"] = "light clone"
-            elif not (th or gl):
-                run.meta["secrets_skipped"] = "TruffleHog and Gitleaks unavailable"
-            else:
-                scan_secrets(run, clone.path, ref.full, th, gl)
-                run.meta["secrets_scanned"] = True
-        finally:
-            remove_clone(clone.path)
-        self.add("repo", ref.full, run, job.parent)
+        with GitHubAPI(cfg.github_token) as api:
+            ref = parse_repo_url(job.target)
+            meta = api.repo(ref)
+            if meta.get("message") == "Not Found":
+                raise LookupError(f"repository not found: {ref.full}")
+            light = (meta.get("size") or 0) / 1024 > cfg.large_repo_mb
+            run = Run(target=ref.full, kind="repo")
+            clone = clone_repo(ref, cfg.cache_dir, light=light,
+                               include_pr_refs=count_pr_refs(ref) <= PR_REFS_LIMIT)
+            try:
+                analyze_repo(run, ref, clone, api, grep_patterns=[job.grep] if job.grep else None,
+                             repo_meta=meta)
+                th, gl = external.TOOLS["trufflehog"].path(), external.TOOLS["gitleaks"].path()
+                if light:
+                    run.meta["secrets_skipped"] = "light clone"
+                elif not (th or gl):
+                    run.meta["secrets_skipped"] = "TruffleHog and Gitleaks unavailable"
+                else:
+                    scan_secrets(run, clone.path, ref.full, th, gl)
+                    run.meta["secrets_scanned"] = True
+            finally:
+                remove_clone(clone.path)
+            self.add("repo", ref.full, run, job.parent)
 
 
 def grep_problem(pattern: str) -> str | None:

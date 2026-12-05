@@ -3,6 +3,7 @@ from __future__ import annotations
 from ..github.api import GitHubAPI
 from ..github.social import gather, readme_emails
 from ..models import EntityType, Run, Source
+from ..parallel import Background, workers_for
 from ..scan.emails import classify
 
 MEMBERS_SHOWN = 50
@@ -18,6 +19,18 @@ def analyze_org(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
     if not profile.get("login"):
         raise LookupError(f"GitHub organization not found: {login}")
     login = profile["login"]
+    with Background(workers_for(api)) as bg:
+        # Independent calls, side by side; their answers used in the order below.
+        later = {
+            "readme": bg.submit(api.profile_readme, login, org=True),
+            "social": bg.submit(api.social_accounts, login),
+            "members": bg.submit(api.org_members_page, login, 1),
+            "repos": bg.submit(api.org_repos, login, limit=max_repos),
+        }
+        return _analyze_org(run, login, profile, later, step)
+
+
+def _analyze_org(run: Run, login: str, profile: dict, later: dict, step) -> str:
     org = run.upsert(
         EntityType.ORG, login,
         attrs={
@@ -52,13 +65,13 @@ def analyze_org(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
         add_email(profile["email"], Source(kind="profile", ref=login))
 
     step("links…")
-    readme = api.profile_readme(login, org=True)
-    org.attrs["links"] = gather(profile, api.social_accounts(login), readme)
+    readme = later["readme"]()
+    org.attrs["links"] = gather(profile, later["social"](), readme)
     for address in readme_emails(readme):
         add_email(address, Source(kind="readme", ref=f"{login}/.github"))
 
     step("members…")
-    members = api.org_members_page(login, 1)
+    members = later["members"]()
     org.attrs["members_first_page"] = len(members)
     for m in members[:MEMBERS_SHOWN]:
         member = run.upsert(EntityType.USERNAME, m["login"],
@@ -68,7 +81,7 @@ def analyze_org(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
         run.link(org, member, "member")
 
     step("repos…")
-    for repo in api.org_repos(login, limit=max_repos):
+    for repo in later["repos"]():
         if not isinstance(repo, dict):
             continue
         repo_entity = run.upsert(

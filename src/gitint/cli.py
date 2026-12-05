@@ -239,7 +239,7 @@ def _collect_repo(cfg: Config, api: GitHubAPI, ref, *, full: bool, light: bool,
                   + (f", {prs:,} pull requests" if include_prs and prs else
                      ", without pull requests" if prs else "") + ")")
     try:
-        analyze_repo(run, ref, clone, api, grep_patterns=grep)
+        analyze_repo(run, ref, clone, api, grep_patterns=grep, repo_meta=meta)
         if no_secrets:
             run.meta["secrets_skipped"] = "--no-secrets"
         elif use_light:
@@ -1072,14 +1072,17 @@ def _scan_repos(cfg: Config, run: Run, repos: list) -> bool:
     return False
 
 
-def _person_label_for(run: Run, target_id: str) -> str:
+def _person_labels(run: Run) -> dict[str, str]:
+    """Email or username id -> the label of the first person it belongs to: one
+    pass over the edges, not one per target."""
+    labels: dict[str, str] = {}
     for edge in run.edges:
-        if edge.dst == target_id and edge.rel in ("email", "username"):
+        if edge.rel in ("email", "username") and edge.dst not in labels:
             person = run.entities.get(edge.src)
             if person:
-                return person.attrs.get("login") or \
+                labels[edge.dst] = person.attrs.get("login") or \
                     (person.attrs.get("names") or [person.value])[0]
-    return ""
+    return labels
 
 
 def _select_targets(run: Run) -> list[str]:
@@ -1091,9 +1094,10 @@ def _select_targets(run: Run) -> list[str]:
         return []
 
     choices = []
+    labels = _person_labels(run)
     for e in _pivot_candidates(run):
         kind = "email" if e.type is EntityType.EMAIL else "username"
-        who = _person_label_for(run, e.id)
+        who = labels.get(e.id, "")
         suffix = f"  — {who}" if who and who != e.value else ""
         choices.append(questionary.Choice(
             title=f"{e.value}  [{kind}]{suffix}", value=e.value))

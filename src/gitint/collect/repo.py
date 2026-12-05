@@ -9,6 +9,7 @@ from ..github.api import GitHubAPI, RepoRef
 from ..github.clone import CloneResult, iter_commits
 from ..github.links import blob_url, diff_url
 from ..models import EntityType, Run, Source
+from ..parallel import Background, ordered, workers_for
 from ..scan.secrets import fingerprint
 from ..scan import activity
 from ..scan.signatures import commit_signers
@@ -27,8 +28,22 @@ def _tz_offset(iso_date: str) -> str | None:
 
 
 def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
-                 grep_patterns: list[str] | None = None) -> Run:
-    repo_meta = api.repo(ref)
+                 grep_patterns: list[str] | None = None,
+                 repo_meta: dict | None = None) -> Run:
+    """`repo_meta`: the repo as the API gives it, when the caller has it already."""
+    # The API calls and the walks through the history don't depend on each
+    # other: they run side by side.
+    with Background(4) as bg:
+        meta_of = bg.submit(api.repo, ref) if repo_meta is None else (lambda: repo_meta)
+        logins_of = bg.submit(api.commit_logins, ref)
+        commits_of = bg.submit(iter_commits, clone.path)
+        root_of = bg.submit(_root_commit, clone.path)
+        signers_of = bg.submit(commit_signers, clone.path)
+        repo_meta = meta_of()
+        email_to_login = logins_of()
+        commits = commits_of()
+        root = root_of()
+        signers = signers_of()
     repo_entity = run.upsert(
         EntityType.REPO, ref.full,
         attrs={
@@ -45,11 +60,9 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
         source=Source(kind="api", ref=ref.full),
     )
 
-    email_to_login = api.commit_logins(ref)
     # Logins GitHub gave for recent commits: current ones. A login read from a
     # noreply address may be one the account has since dropped.
     current = {login.lower() for login in email_to_login.values()}
-    commits = iter_commits(clone.path)
 
     people: dict[str, dict] = {}
 
@@ -88,9 +101,7 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
                 activity.add(person["activity"], date)
         return key
 
-    root = _root_commit(clone.path)
     first_key = None
-    signers = commit_signers(clone.path)
     for c in commits:
         key = register(c["author_name"], c["author_email"], c["author_date"], c["sha"], "author")
         if c["sha"] == root:
@@ -203,16 +214,30 @@ def _follow_renames(people: dict[str, dict], current: set[str], api: GitHubAPI) 
     old key -> new key for the contributors merged into another.
     """
     budget = RENAME_LOOKUPS if api.token else 10
+
+    def wanted(person: dict | None) -> bool:
+        login = (person or {}).get("login")
+        return bool(person and login and person["account_id"] and login.lower() not in current)
+
+    # The lookups the loop below will make, made side by side beforehand. Each
+    # answer is used once; a lookup not made here is made in the loop, as before.
+    ids = [p["account_id"] for p in people.values() if wanted(p)][:budget]
+    answers: dict[int, list] = {}
+    with ordered(api.login_of, ids, workers_for(api)) as lookups:
+        for account_id, now in zip(ids, lookups):
+            answers.setdefault(account_id, []).append(now)
+
     moved: dict[str, str] = {}
     for key in list(people):
         person = people.get(key)
-        login = (person or {}).get("login")
-        if not person or not login or not person["account_id"] or login.lower() in current:
+        if not wanted(person):
             continue
+        login = person["login"]
         if budget <= 0:
             break
         budget -= 1
-        now = api.login_of(person["account_id"])
+        early = answers.get(person["account_id"])
+        now = early.pop(0) if early else api.login_of(person["account_id"])
         if now is None:
             continue
         if now == "":
@@ -351,12 +376,12 @@ def _keys_on_profiles(people: dict[str, dict], api: GitHubAPI) -> dict:
     signed = sorted((p for p in people.values() if p["login"] and p["keys"]),
                     key=lambda p: -sum(p["keys"].values()))[:PROFILE_LOOKUPS]
     found: dict = {}
-    for person in signed:
-        gpg_ids, ssh_keys = api.signing_keys(person["login"])
-        for k in person["keys"]:
-            if (k.kind == "gpg" and k.id in gpg_ids) or (
-                    k.kind == "ssh" and k.public.split()[:2] in ssh_keys):
-                found[k] = person["login"]
+    with ordered(lambda p: api.signing_keys(p["login"]), signed, workers_for(api)) as keys:
+        for person, (gpg_ids, ssh_keys) in zip(signed, keys):
+            for k in person["keys"]:
+                if (k.kind == "gpg" and k.id in gpg_ids) or (
+                        k.kind == "ssh" and k.public.split()[:2] in ssh_keys):
+                    found[k] = person["login"]
     return found
 
 
