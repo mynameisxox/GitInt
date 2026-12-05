@@ -11,20 +11,22 @@ from ..models import EntityType, Run, Source
 
 def scan_secrets(run: Run, repo_path: Path, repo_value: str,
                  trufflehog: str | None, gitleaks: str | None,
-                 verify: bool = False, on_step=None) -> int:
+                 verify: bool = False, on_step=None, entity=None, link=source_url) -> int:
+    """Secrets anywhere in a bare clone's history, each linked to `entity` (by
+    default the repo `repo_value`), its source page given by `link`."""
     def step(msg: str) -> None:
         if on_step:
             on_step(msg)
 
     found = 0
-    repo_entity = run.entities.get(f"repo:{repo_value.lower()}")
+    repo_entity = entity or run.entities.get(f"repo:{repo_value.lower()}")
     if trufflehog:
         step("trufflehog" + (" (verifying keys against providers, slower)"
                              if verify else "") + "…")
-        found += _trufflehog(run, repo_path, repo_entity, repo_value, trufflehog, verify)
+        found += _trufflehog(run, repo_path, repo_entity, repo_value, trufflehog, verify, link)
     if gitleaks:
         step("gitleaks…")
-        found += _gitleaks(run, repo_path, repo_entity, repo_value, gitleaks)
+        found += _gitleaks(run, repo_path, repo_entity, repo_value, gitleaks, link)
     return found
 
 
@@ -53,7 +55,7 @@ def _add(run: Run, repo_entity, value: str, attrs: dict, source: Source) -> None
 
 
 def _trufflehog(run: Run, repo_path: Path, repo_entity, repo: str, binary: str,
-                verify: bool) -> int:
+                verify: bool, link=source_url) -> int:
     args = [binary, "git", f"file://{repo_path}", "--bare", "--json", "--no-update"]
     args.append("--results=verified,unknown" if verify else "--no-verification")
     proc = subprocess.run(args, capture_output=True, text=True, errors="replace")
@@ -78,14 +80,15 @@ def _trufflehog(run: Run, repo_path: Path, repo_entity, repo: str, binary: str,
             "file": meta.get("file"), "commit": meta.get("commit"),
             "email": meta.get("email"), "verified": r.get("Verified") if verify else None,
             "line": meta.get("line"),
-            "url": source_url(repo, meta.get("commit"), meta.get("file"), meta.get("line")),
+            "url": link(repo, meta.get("commit"), meta.get("file"), meta.get("line")),
         }, Source(kind="secret_scan", ref=meta.get("commit", ""),
                   detail=meta.get("file", "")))
         count += 1
     return count
 
 
-def _gitleaks(run: Run, repo_path: Path, repo_entity, repo: str, binary: str) -> int:
+def _gitleaks(run: Run, repo_path: Path, repo_entity, repo: str, binary: str,
+              link=source_url) -> int:
     args = [binary, "git", str(repo_path), "--report-format=json",
             "--report-path=-", "--log-opts=--all",
             "--no-banner", "--exit-code=0"]
@@ -105,7 +108,7 @@ def _gitleaks(run: Run, repo_path: Path, repo_entity, repo: str, binary: str) ->
             "secret_prefix": prefix(raw), "fingerprint": fp, "file": f.get("File"),
             "commit": f.get("Commit"), "email": f.get("Email"),
             "verified": None, "line": f.get("StartLine"),
-            "url": source_url(repo, f.get("Commit"), f.get("File"), f.get("StartLine")),
+            "url": link(repo, f.get("Commit"), f.get("File"), f.get("StartLine")),
         }, Source(kind="secret_scan", ref=str(f.get("Commit", "")),
                   detail=str(f.get("File", ""))))
         count += 1

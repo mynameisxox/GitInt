@@ -198,7 +198,7 @@ export interface ListCard {
   kind: "list"
   id: string
   title: string
-  icon: "followers" | "following" | "members" | "repos"
+  icon: "followers" | "following" | "members" | "repos" | "gists"
   total: number
   note: string | null
   items: ListItem[]
@@ -654,6 +654,42 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     return id
   }
 
+  /** Their public gists, the latest updated first: each opens on GitHub. */
+  const gistList = (owner: Entity, from: string) => {
+    const gists = linked(owner.id, "gist")
+    if (!gists.length) return null
+    gists.sort((a, b) => String(b.attrs.updated_at ?? "").localeCompare(String(a.attrs.updated_at ?? "")))
+    const id = `list:${owner.id}:gists`
+    const leaks = gists.filter((x) => linked(x.id, "secret").length).length
+    cards.set(id, {
+      kind: "list",
+      id,
+      title: "Gists",
+      icon: "gists",
+      total: gists.length,
+      note: leaks ? `secrets in ${leaks}` : null,
+      items: gists.map((x) => {
+        const files: string[] = Array.isArray(x.attrs.files) ? x.attrs.files.map(String) : []
+        const secrets = new Set(linked(x.id, "secret").map((s) => s.attrs.fingerprint ?? s.value)).size
+        return {
+          key: x.id,
+          label: String(x.attrs.description || files[0] || x.value),
+          url: x.attrs.url ?? null,
+          avatar: null,
+          detail: [x.attrs.description ? files.join(", ") : files.slice(1).join(", "), x.attrs.languages?.join(", ")].filter(Boolean).join(" · ") || null,
+          fork: false,
+          pushed: x.attrs.updated_at ? String(x.attrs.updated_at).slice(0, 10) : null,
+          tag: secrets ? { label: `${secrets} secret${secrets === 1 ? "" : "s"}`, title: "Secrets found in this gist's history" } : null,
+          opened: false,
+          target: { kind: "repo" as const, value: x.value },
+          analysis: null,
+        }
+      }),
+      from,
+    })
+    return id
+  }
+
   const secretsCard = (repo: Entity, under: TreeNode) => {
     const secrets = linked(repo.id, "secret")
     if (!secrets.length) return
@@ -747,6 +783,14 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       const searched = own && (own.kind === "person" || own.kind === "org") ? own.emails.filter((i) => i.searchActive) : []
       const r = repoList(main, page.name, searched, page.name)
       if (r) place(r, node)
+      const g = gistList(main, page.name)
+      if (g) place(g, node)
+      const leaked = linked(main.id, "gist").flatMap((x) => linked(x.id, "secret"))
+      if (leaked.length) {
+        const id = `secrets:${main.id}:gists`
+        cards.set(id, { ...secretsOf(id, leaked), title: "Secrets in gists" })
+        place(id, node)
+      }
       for (const repo of linked(main.id, "owns")) {
         if (!openedRepos.has(repo.value.toLowerCase())) secretsCard(repo, node)
       }

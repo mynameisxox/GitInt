@@ -118,6 +118,11 @@ class GitHubAPI:
             return None
         return (r.json() or {}).get("login") or None
 
+    def user_gists(self, login: str, limit: int = 100) -> list[dict]:
+        """The account's public gists, the latest updated first."""
+        data = self._get(f"/users/{login}/gists", per_page=min(limit, 100)).json()
+        return [g for g in data if isinstance(g, dict)][:limit] if isinstance(data, list) else []
+
     def commit_dates(self, login: str, pages: int = 3) -> list[str]:
         """Author dates of the account's latest public commits, from the commit
         search: unlike the commits API, it keeps each date's UTC offset."""

@@ -15,6 +15,7 @@ class EntityType(str, Enum):
     SSH_KEY = "ssh_key"
     SECRET = "secret"
     ACCOUNT = "account"
+    GIST = "gist"
 
 
 @dataclass

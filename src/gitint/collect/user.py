@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..github.api import GitHubAPI
+from .gists import collect_gists
 from ..github.social import gather, readme_emails
 from ..models import EntityType, Run, Source
 from ..scan import activity
@@ -10,7 +11,9 @@ FOLLOW_LIMIT = 50
 
 
 def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
-                 on_step=None, profile: dict | None = None) -> Run:
+                 on_step=None, profile: dict | None = None,
+                 trufflehog: str | None = None, gitleaks: str | None = None) -> Run:
+    """`trufflehog` and `gitleaks`, when given, scan the account's gists for secrets."""
     def step(msg: str) -> None:
         if on_step:
             on_step(msg)
@@ -131,6 +134,9 @@ def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
                 names = set(person.attrs.get("commit_names") or [])
                 names.add(commit_name)
                 person.attrs["commit_names"] = sorted(names)
+
+    step("gists…")
+    collect_gists(run, person, login, api, add_email, trufflehog, gitleaks, on_step=step)
 
     run.meta.setdefault("users", []).append(login)
     return run

@@ -6,7 +6,7 @@ export interface Source {
 
 export interface Entity {
   id: string
-  type: "repo" | "person" | "email" | "username" | "org" | "ssh_key" | "secret" | "account"
+  type: "repo" | "person" | "email" | "username" | "org" | "ssh_key" | "secret" | "account" | "gist"
   value: string
   attrs: Record<string, any>
   sources: Source[]

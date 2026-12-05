@@ -316,7 +316,9 @@ class Session:
             self.add("org", name, run, job.parent)
         else:
             run = Run(target=job.target, kind="user")
-            analyze_user(run, job.target, api, max_repos=MAX_REPOS, profile=profile)
+            analyze_user(run, job.target, api, max_repos=MAX_REPOS, profile=profile,
+                         trufflehog=external.TOOLS["trufflehog"].path(),
+                         gitleaks=external.TOOLS["gitleaks"].path())
             self.add("user", run.meta["users"][-1], run, job.parent)
 
     def _analyze_repo(self, job: Analysis) -> None:

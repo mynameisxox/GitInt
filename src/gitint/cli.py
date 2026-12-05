@@ -302,7 +302,9 @@ def _user_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
             is_org = profile.get("type") == "Organization"
             if not is_org:
                 analyze_user(run, login, api, max_repos=max_repos, profile=profile,
-                             on_step=lambda m: status.update(f"[cyan]Collecting {login} — {m}[/]"))
+                             on_step=lambda m: status.update(f"[cyan]Collecting {login} — {m}[/]"),
+                             trufflehog=external.TOOLS["trufflehog"].path(),
+                             gitleaks=external.TOOLS["gitleaks"].path())
     except LookupError as exc:
         console.print(f"[red]{exc}[/]")
         return False
@@ -1212,9 +1214,36 @@ def _print_user(run: Run, login: str) -> None:
         _scan_hint(run, repos)
     else:
         console.print("[dim]none public[/]")
+    _print_gists(run, person)
 
 
 REPOS_SHOWN = 25
+GISTS_SHOWN = 10
+
+
+def _print_gists(run: Run, person) -> None:
+    gists = sorted(_linked(run, person.id, "gist"),
+                   key=lambda g: g.attrs.get("updated_at") or "", reverse=True)
+    if not gists:
+        return
+    shown = f", latest {GISTS_SHOWN}" if len(gists) > GISTS_SHOWN else ""
+    _section(f"Gists ({len(gists)}{shown})")
+    table = Table(box=None, pad_edge=False, show_header=True, header_style="dim")
+    table.add_column("gist", no_wrap=True, overflow="ellipsis", max_width=45)
+    table.add_column("files", style="dim", no_wrap=True, overflow="ellipsis", max_width=40)
+    table.add_column("updated", style="dim", no_wrap=True)
+    for g in gists[:GISTS_SHOWN]:
+        files = g.attrs.get("files") or []
+        label = g.attrs.get("description") or (files[0] if files else g.value)
+        table.add_row(_link(label, g.attrs.get("url")), ", ".join(files),
+                      (g.attrs.get("updated_at") or "")[:10])
+    console.print(table)
+    secrets = [s for g in gists for s in _linked(run, g.id, "secret")]
+    if secrets:
+        _print_secrets(run, secrets)
+    elif not run.meta.get("gists_scanned"):
+        console.print("[dim]Gists not scanned for secrets: TruffleHog and Gitleaks are not "
+                      "installed (a secret scan from the menu installs them).[/]")
 
 
 def _print_links(links: list[dict]) -> None:
@@ -1373,8 +1402,9 @@ def _print_people(run: Run) -> None:
     console.print(table)
 
 
-def _print_secrets(run: Run) -> None:
-    secrets = [e for e in run.entities.values() if e.type is EntityType.SECRET]
+def _print_secrets(run: Run, secrets: list | None = None) -> None:
+    if secrets is None:
+        secrets = [e for e in run.entities.values() if e.type is EntityType.SECRET]
     if not secrets:
         return
     groups = group_findings(secrets)

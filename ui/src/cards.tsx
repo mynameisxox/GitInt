@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  FileCode,
   GitCommitHorizontal,
   KeyRound,
   Layers,
@@ -587,14 +588,14 @@ function ScanSection({ scan }: { scan: RepoCard["scan"] }) {
   )
 }
 
-const LIST_ICONS = { followers: Users, following: Users, members: Users, repos: BookMarked }
+const LIST_ICONS = { followers: Users, following: Users, members: Users, repos: BookMarked, gists: FileCode }
 
 function List({ card, actions }: { card: ListCard; actions: CardActions }) {
   const [open, setOpen] = useState(false)
   // Clicking an item picks it: what can be done with it shows at the bottom.
   const [picked, setPicked] = useState<string | null>(null)
   const Icon = LIST_ICONS[card.icon]
-  const limit = card.icon === "repos" ? 8 : 12
+  const limit = card.icon === "repos" || card.icon === "gists" ? 8 : 12
   const items = open ? card.items : card.items.slice(0, limit)
   const chosen = card.items.find((i) => i.key === picked) ?? null
   const pick = (key: string) => setPicked((k) => (k === key ? null : key))
@@ -606,7 +607,13 @@ function List({ card, actions }: { card: ListCard; actions: CardActions }) {
         <span className="tabular text-fg-subtle">{fmt(card.total)}</span>
         {card.note ? <span className="ml-auto text-caption text-fg-subtle">{card.note}</span> : null}
       </div>
-      {card.icon === "repos" ? (
+      {card.icon === "gists" ? (
+        <ul className="px-2 pb-2">
+          {items.map((i) => (
+            <GistRow key={i.key} item={i} />
+          ))}
+        </ul>
+      ) : card.icon === "repos" ? (
         items.length ? (
           <ul className="px-2 pb-2">
             {items.map((i) => (
@@ -644,6 +651,30 @@ function List({ card, actions }: { card: ListCard; actions: CardActions }) {
       ))}
       {chosen ? <ItemBar item={chosen} from={card.from} actions={actions} /> : null}
     </Shell>
+  )
+}
+
+/** A gist: its description (or first file), last update, secrets found in it; opens on GitHub. */
+function GistRow({ item }: { item: ListItem }) {
+  return (
+    <li>
+      <a
+        href={item.url ?? undefined}
+        target="_blank"
+        rel="noreferrer noopener"
+        title={[item.label, item.detail].filter(Boolean).join("\n")}
+        className="group/link press nodrag flex h-8 items-center gap-2 rounded-lg px-1.5 hover:bg-hover"
+      >
+        <span className="min-w-0 truncate text-fg-muted group-hover/link:text-fg">{item.label}</span>
+        {item.tag ? (
+          <Chip tone="danger" title={item.tag.title}>
+            {item.tag.label}
+          </Chip>
+        ) : null}
+        <span className="tabular ml-auto shrink-0 text-caption text-fg-subtle group-hover/link:hidden">{item.pushed}</span>
+        <ArrowUpRight aria-hidden="true" className="ml-auto hidden size-3.5 shrink-0 text-fg group-hover/link:block" strokeWidth={1.75} />
+      </a>
+    </li>
   )
 }
 
@@ -821,7 +852,7 @@ function Secrets({ card }: { card: SecretsCard }) {
     <Shell tone="danger">
       <div className="flex items-center gap-2 px-3.5 pt-3 pb-2">
         <KeyRound aria-hidden="true" className="size-4 text-danger" strokeWidth={1.75} />
-        <span className="font-semibold text-fg">Secrets</span>
+        <span className="font-semibold text-fg">{card.title}</span>
         <span className="tabular text-fg-subtle">
           {card.groups.length} distinct · {fmt(card.findings)} finding{card.findings === 1 ? "" : "s"}
         </span>
