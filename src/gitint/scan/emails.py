@@ -6,7 +6,8 @@ from dataclasses import dataclass
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _NOREPLY_RE = re.compile(r"^(?:(\d+)\+)?([^@]+)@users\.noreply\.github\.com$", re.I)
 
-EXAMPLE_DOMAINS = {"example.com", "example.org", "example.net", "email.com",
+# Placeholder domains. Not email.com: a real mail provider (mail.com's family).
+EXAMPLE_DOMAINS = {"example.com", "example.org", "example.net",
                    "domain.com", "test.com", "localhost"}
 EXAMPLE_TLDS = {".test", ".invalid", ".local", ".example"}
 BOT_LOCALPARTS = {"noreply", "no-reply", "donotreply"}

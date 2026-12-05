@@ -16,6 +16,8 @@ class Config:
     consensus_requests: int = 20
     cache_dir: Path = Path.home() / ".cache" / "gitint"
     github_token: str | None = None
+    # How far analyses dig: fast, standard or deep (see depth.py).
+    depth: str = "standard"
 
     @classmethod
     def load(cls) -> "Config":
@@ -28,6 +30,8 @@ class Config:
                 cfg.consensus_requests = int(data["consensus_requests"])
             if "cache_dir" in data:
                 cfg.cache_dir = Path(data["cache_dir"]).expanduser()
+            if data.get("depth") in ("fast", "standard", "deep"):
+                cfg.depth = data["depth"]
         cfg.github_token = _resolve_token()
         return cfg
 

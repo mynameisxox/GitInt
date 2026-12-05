@@ -5,8 +5,8 @@ browser can send requests to localhost. So it binds to 127.0.0.1 only, checks
 the Host header (DNS rebinding), and the API needs the per-launch token, which
 only travels in the URL fragment GitInt prints (never sent to the server by the
 browser, never in logs). Consensus only runs on emails and usernames already in
-the session, with a fixed argv; analyses only on accounts and repos already
-in it.
+the session, with a fixed argv; GitHub's commit search only on the emails of
+its accounts; analyses only on accounts and repos already in it.
 """
 from __future__ import annotations
 
@@ -37,26 +37,29 @@ _CSP = ("default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsa
 
 def state(session: Session) -> dict:
     graph = session.merged()
-    entities = []
-    for e in graph.entities.values():
-        if e.type is EntityType.GPG_KEY:
-            continue
-        data = asdict(e)
-        data["attrs"] = {k: v for k, v in e.attrs.items() if k not in _DROPPED_ATTRS}
-        entities.append(data)
+    # Plain dicts, as asdict() would give, without its deep copy of every
+    # entity: this runs on each poll of the page.
+    entities = [{"id": e.id, "type": e.type, "value": e.value,
+                 "attrs": {k: v for k, v in e.attrs.items() if k not in _DROPPED_ATTRS},
+                 "sources": [{"kind": s.kind, "ref": s.ref, "detail": s.detail}
+                             for s in e.sources]}
+                for e in graph.entities.values() if e.type is not EntityType.GPG_KEY]
     with session.lock:
         jobs = {k: asdict(j) for k, j in session.jobs.items()}
+        searches = {k: asdict(j) for k, j in session.searches.items()}
         analyses = {k: asdict(a) for k, a in session.analyses.items()}
     return {
         "pages": [{"kind": p.kind, "name": p.name, "parent": p.parent,
                    "id": page_entity_id(p), "meta": _page_meta(p.run.meta)}
                   for p in list(session.pages)],
         "entities": entities,
-        "edges": [asdict(e) for e in graph.edges],
+        "edges": [{"src": e.src, "dst": e.dst, "rel": e.rel} for e in graph.edges],
         "contributions": session.contributions(),
         "jobs": jobs,
+        "searches": searches,
         "analyses": analyses,
         "analyze": session.config is not None,
+        "depth": session.config.depth if session.config else None,
         "busy": session.busy,
         "consensus": bool(external.TOOLS["consensus"].path()),
         "save": {"name": session.save_name, "at": session.saved_at,
@@ -67,7 +70,7 @@ def state(session: Session) -> dict:
 
 def _page_meta(meta: dict) -> dict:
     keys = ("commits_scanned", "contributors", "clone_light", "secrets_scanned", "secrets_skipped",
-            "secret_tools", "grep_matches")
+            "secret_tools", "grep_matches", "depth", "limits")
     return {k: meta[k] for k in keys if k in meta}
 
 
@@ -132,7 +135,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.FORBIDDEN, b"bad host", "text/plain")
         if not self._token_ok():
             return self._json(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
-        if self.path not in ("/api/consensus", "/api/analyze", "/api/grep",
+        if self.path not in ("/api/consensus", "/api/github-search", "/api/analyze", "/api/grep",
                              "/api/layout", "/api/save"):
             return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         limit = _MAX_LAYOUT if self.path == "/api/layout" else _MAX_BODY
@@ -149,6 +152,7 @@ class _Handler(BaseHTTPRequestHandler):
             parent = str(body.get("parent") or "") or None
             deep = body.get("mode") == "deep"
             grep = str(body.get("grep") or "") or None
+            depth = str(body.get("depth") or "") or None
         except (ValueError, AttributeError):
             return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
         session = self.server.session
@@ -164,8 +168,10 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/api/consensus":
                 job = session.start_consensus(target, deep)
+            elif self.path == "/api/github-search":
+                job = session.start_github_search(target, depth)
             else:
-                job = session.start_analysis(kind, target, parent, grep)
+                job = session.start_analysis(kind, target, parent, grep, depth)
         except LookupError as exc:
             return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except RuntimeError as exc:

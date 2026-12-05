@@ -48,7 +48,8 @@ Any github.com link works too.
 
 ### Repos
 
-- **Every contributor**, from every branch, tag and pull request: names, emails, commit timezones, who owns the repo and who made the first commit.
+- **Every contributor**, from every branch, tag and pull request: names, emails, commit timezones, who owns the repo and who made the first commit. Those who only merged, and those a commit names (co-authors, sign-offs, reviewers, testers, reporters), too.
+- **Their GitHub accounts**, asked of GitHub for each address, the busiest first.
 - **Signing keys** (GPG and SSH) read straight from the commits: the names and addresses one person signs with become a single contributor.
 - **Two GitHub accounts, one key**: flagged in red on both cards and linked in red, most likely the same person behind both.
 - **Renamed accounts** found again under their current login, their old login kept as a username to pivot on. Deleted accounts are marked.
@@ -60,7 +61,7 @@ Any github.com link works too.
 - **Emails from everywhere**: public profile, GPG keys, commits in their repos, profile README and gists.
 - **Every repo their emails committed to**: GitHub's commit search on each address finds where it was used beyond their own repos, copies of a project folded together.
 - **Their other accounts**: X, LinkedIn, Bluesky, Mastodon, YouTube, Reddit, Hack The Box, Keybase and more, declared on GitHub or linked from their bio and profile README.
-- **Gists** listed and cloned: their commit emails join the others, and they are scanned for secrets.
+- **Gists** listed and cloned: their commit emails join the others, and they are scanned for secrets. A forked gist says whose it was; its revisions by that account don't give the owner their addresses.
 - **When they commit**: a heatmap of weekdays and hours in their own local time, to read their timezone and habits.
 - **Former logins**, recovered from their old noreply addresses.
 - **Profile and network**: SSH and GPG keys, organizations, followers and following, repos.
@@ -72,6 +73,34 @@ Any github.com link works too.
 - Look up emails and usernames with [Consensus](https://github.com/OSINT-Experts-Society/Consensus-OSINT): **fast** (300 sites, ~20 s) or **deep** (~9,400 checks, ~6 min).
 - `Ctrl+C` goes back one level, then quits. `gitint -h <command>` lists every option.
 
+### Depth
+
+`--depth fast|standard|deep` (or *Analyze* in the graph view's Search tools) sets how far an analysis digs. When a limit cuts a list short, the page says so under *Not exhaustive*.
+
+| | fast | standard | deep |
+|---|---|---|---|
+| A user's or org's repos | 30 | 100 | 300 |
+| Their commits read in each of their repos, for emails | 100 | 300 | 1,000 |
+| Gists listed / cloned and scanned | 100 / 10 | 300 / 50 | 1,000 / 300 |
+| Addresses run through GitHub's commit search × commits each | 2 × 300 | 4 × 500 | 10 × 1,000 |
+| Commits behind the commit-hours heatmap | 100 | 300 | 1,000 |
+| Followers, following, org members in the graph | 50 | 50 | 100 |
+| A repo's addresses whose GitHub account is looked up | 300 | 3,000 | 30,000 |
+| Renamed accounts followed / profile keys compared | 30 / 10 | 300 / 30 | 1,000 / 100 |
+
+Measured with a token (time · API requests). For repos: after the clone, without the secret scan (about 4 s on Flask).
+
+| | fast | standard | deep |
+|---|---|---|---|
+| Repo, 850 contributors ([pallets/flask](https://github.com/pallets/flask)) | 6 s · 57 | 8 s · 69 | 8 s · 69 |
+| Repo, 3,400 contributors ([django/django](https://github.com/django/django), `--light`) | 6 s · 47 | 22 s · 204 | 23 s · 205 |
+| Account with 107 repos and 274 gists ([defunkt](https://github.com/defunkt)), gists scanned | 19 s · 44 | 1 min · 115 | 3.5 min · 151 |
+| Organization with 16 repos ([pallets](https://github.com/pallets)) | 1 s · 5 | 1 s · 5 | 1 s · 5 |
+
+What more depth finds there: GitHub accounts for 665, 2,813, then 2,836 of Django's contributors' addresses (365, then 708 for Flask); for defunkt, 9, 14, then 45 emails and 69, 176, then 280 repos.
+
+Rate limits are kept in check: requests stay under GitHub's 900 a minute, searches wait for their window (30 a minute) instead of failing, and lookups stop while less than a tenth of the hourly quota is left, so the rest of the session still works. Without a token (60 requests an hour), lookups stay few whatever the depth.
+
 ## Graph view
 
 While GitInt runs, a local page draws everything you explore and follows you from page to page. Its link is printed at the top of every page and menu: Cmd/Ctrl+click it.
@@ -81,6 +110,7 @@ While GitInt runs, a local page draws everything you explore and follows you fro
 <img alt="Analyzing a repo from a user's list" src="docs/media/analyze.gif" width="820">
 
 - **Consensus** on an email or username: what it finds gets a card of its own.
+- **Commits** of an email the analysis didn't search (it searches the first few, by [depth](#depth)): the GitHub button on its row, or *Search the commits of the N not searched* under the emails. The repos found join the account's *Repositories* card.
 
 <img alt="A Consensus lookup on a username" src="docs/media/consensus.gif" width="820">
 
@@ -90,7 +120,7 @@ While GitInt runs, a local page draws everything you explore and follows you fro
 
 - **Zones** group cards: pick *Zone* or a color at the bottom and draw one. Its cards move with it; give it a title, a color, any size.
 - **Save** (top right, or Cmd/Ctrl+S) keeps the whole session, layout included. `gitint saves` reopens one exactly as you left it.
-- **Search tools** (bottom right): your own grep regex and the Consensus depth. A light theme too.
+- **Search tools** (bottom right): the depth of analyses started from the page, your own grep regex and the Consensus depth. A light theme too.
 
 Good to know:
 
@@ -110,11 +140,11 @@ Good to know:
 
 | `user`, `org` | |
 |---|---|
-| `--max-repos N` | how many of their repos to list (default 100) |
+| `--max-repos N` | how many of their repos to list (default: set by the depth) |
 
-All commands: `--live` shows Consensus output live; `--no-ui` doesn't serve the graph view.
+All commands: `--depth fast|standard|deep` (see [Depth](#depth)); `--live` shows Consensus output live; `--no-ui` doesn't serve the graph view.
 
-`~/.config/gitint/config.toml`: `large_repo_mb` (500), `cache_dir`, and `consensus_requests` (20): Consensus requests at a time. Higher makes most home DNS resolvers give up, and checks then fail silently.
+`~/.config/gitint/config.toml`: `depth` (`standard`), `large_repo_mb` (500), `cache_dir`, and `consensus_requests` (20): Consensus requests at a time. Higher makes most home DNS resolvers give up, and checks then fail silently.
 
 </details>
 

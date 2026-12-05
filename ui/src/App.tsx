@@ -19,6 +19,7 @@ import {
   ChevronUp,
   CircleAlert,
   Info,
+  Layers,
   LayoutDashboard,
   LoaderCircle,
   Maximize,
@@ -41,11 +42,13 @@ import {
   saveSession,
   startAnalysis,
   startConsensus,
+  startGitHubSearch,
   token,
   type Analysis,
   type Page,
   type SaveStatus,
   type SearchDepth,
+  type AnalysisDepth,
   type SessionState,
 } from "./api"
 import { buildView, type TreeNode, type View } from "./model"
@@ -243,6 +246,17 @@ function Graph() {
   // How deep Consensus searches from this page: fast unless changed, remembered.
   const [depth, setDepth] = useState<SearchDepth>(() => (localStorage.getItem("gitint.depth") === "deep" ? "deep" : "fast"))
   useEffect(() => localStorage.setItem("gitint.depth", depth), [depth])
+  // How far analyses started from this page dig: GitInt's own (--depth, config)
+  // until one is picked here, then remembered.
+  const [pickedDepth, setPickedDepth] = useState<AnalysisDepth | null>(() => {
+    const saved = localStorage.getItem("gitint.analysisDepth")
+    return saved === "fast" || saved === "standard" || saved === "deep" ? saved : null
+  })
+  const analysisDepth: AnalysisDepth = pickedDepth ?? state?.depth ?? "standard"
+  const pickDepth = (d: AnalysisDepth) => {
+    localStorage.setItem("gitint.analysisDepth", d)
+    setPickedDepth(d)
+  }
   // A regex the secret scan of repos analyzed from now on also looks for, as `--grep`.
   const [grep, setGrep] = useState<GrepSetting>(() => {
     try {
@@ -301,7 +315,7 @@ function Graph() {
   useEffect(() => {
     if (!state) return
     setPending((p) => {
-      const next = new Set([...p].filter((t) => !state.jobs[t]))
+      const next = new Set([...p].filter((t) => (t.startsWith("github:") ? !state.searches?.[t.slice(7)] : !state.jobs[t])))
       return next.size === p.size ? p : next
     })
     setAnalyzing((m) => {
@@ -348,6 +362,24 @@ function Graph() {
           setToast(e instanceof Error ? e.message : String(e))
         }
       },
+      githubSearch: async (targets) => {
+        const keys = targets.map((t) => `github:${t.toLowerCase()}`)
+        setPending((p) => new Set([...p, ...keys]))
+        for (const target of targets) {
+          try {
+            await startGitHubSearch(target, analysisDepth)
+          } catch (e) {
+            setPending((p) => {
+              const next = new Set(p)
+              next.delete(`github:${target.toLowerCase()}`)
+              return next
+            })
+            setToast(e instanceof Error ? e.message : String(e))
+            break
+          }
+        }
+        refresh()
+      },
       analyzeReady: state?.analyze ?? false,
       analyze: async (target, from) => {
         const key = `${target.kind}:${target.value.toLowerCase()}`
@@ -356,7 +388,7 @@ function Graph() {
         const ids = target.kind === "repo" ? [`repo:${low}`] : [`person:${low}`, `org:${low}`]
         reveal.current = (v) => ids.find((id) => v.cards.has(id))
         try {
-          await startAnalysis(target.kind, target.value, from, target.kind === "repo" ? activeGrep : null)
+          await startAnalysis(target.kind, target.value, from, target.kind === "repo" ? activeGrep : null, analysisDepth)
           refresh()
         } catch (e) {
           setAnalyzing((m) => {
@@ -376,7 +408,7 @@ function Graph() {
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state?.consensus, state?.analyze, refresh, pages, depth, activeGrep],
+    [state?.consensus, state?.analyze, refresh, pages, depth, activeGrep, analysisDepth],
   )
 
   // ---- nodes: render first, measure, then lay out and animate ----
@@ -1034,7 +1066,7 @@ function Graph() {
               }}
               nodeBorderRadius={6}
             />
-            <Tools depth={depth} onDepth={setDepth} grep={grep} onGrep={setGrep} />
+            <Tools depth={depth} onDepth={setDepth} grep={grep} onGrep={setGrep} analysisDepth={analysisDepth} onAnalysisDepth={pickDepth} />
           </ReactFlow>
         )}
         {toast ? (
@@ -1128,11 +1160,15 @@ function Tools({
   onDepth,
   grep,
   onGrep,
+  analysisDepth,
+  onAnalysisDepth,
 }: {
   depth: SearchDepth
   onDepth: (d: SearchDepth) => void
   grep: GrepSetting
   onGrep: (update: (g: GrepSetting) => GrepSetting) => void
+  analysisDepth: AnalysisDepth
+  onAnalysisDepth: (d: AnalysisDepth) => void
 }) {
   const [open, setOpen] = useState(false)
   return (
@@ -1152,6 +1188,7 @@ function Tools({
         <ChevronUp aria-hidden="true" className={`ml-auto size-3.5 text-fg-subtle transition-transform duration-200 ${open ? "" : "rotate-180"}`} />
       </button>
       <div hidden={!open} className="rise">
+        <AnalysisDepthRow depth={analysisDepth} onDepth={onAnalysisDepth} />
         <GrepRow grep={grep} onGrep={onGrep} />
       </div>
       <ul hidden={!open} className="rise">
@@ -1247,6 +1284,62 @@ function RegexError({ error }: { error: string }) {
         </span>
       ) : null}
     </span>
+  )
+}
+
+/** How far analyses started from this page dig; the (i) says what each means. */
+function AnalysisDepthRow({ depth, onDepth }: { depth: AnalysisDepth; onDepth: (d: AnalysisDepth) => void }) {
+  const [info, setInfo] = useState(false)
+  const show = () => setInfo(true)
+  const hide = () => setInfo(false)
+  return (
+    <div className="flex h-7 items-center gap-1 px-2">
+      <Layers aria-hidden="true" className="size-3.5 shrink-0 text-fg-muted" strokeWidth={2} />
+      <span className="ml-1 text-ui text-fg-muted">Analyze</span>
+      <div role="radiogroup" aria-label="Analysis depth" className="ml-auto flex rounded-md bg-ink/[0.05] p-0.5">
+        {(["fast", "standard", "deep"] as const).map((d) => (
+          <button
+            key={d}
+            type="button"
+            role="radio"
+            aria-checked={depth === d}
+            onClick={() => onDepth(d)}
+            className={`press h-5 rounded-[5px] px-1.5 text-caption font-medium ${
+              depth === d ? "bg-solid text-on-solid" : "text-fg-muted hover:text-fg"
+            }`}
+          >
+            {d === "fast" ? "Fast" : d === "standard" ? "Std" : "Deep"}
+          </button>
+        ))}
+      </div>
+      <span className="relative">
+        <button
+          type="button"
+          aria-label="Analysis depth: what changes"
+          aria-describedby="analysis-depth-info"
+          onMouseEnter={show}
+          onMouseLeave={hide}
+          onFocus={show}
+          onBlur={hide}
+          className="grid size-5 place-items-center rounded-full text-fg-subtle hover:text-fg"
+        >
+          <Info aria-hidden="true" className="size-3.5" strokeWidth={2} />
+        </button>
+        <span
+          id="analysis-depth-info"
+          role="tooltip"
+          hidden={!info}
+          className="absolute right-0 bottom-full z-20 mb-1.5 rounded-md bg-raised px-2 py-1.5 text-caption whitespace-nowrap text-fg-muted shadow-overlay"
+        >
+          <span className="mb-1 block text-fg-subtle">Accounts and repos analyzed from here:</span>
+          <b className="font-semibold text-fg">Fast</b> repo ~6 s · account ~20 s
+          <br />
+          <b className="font-semibold text-fg">Standard</b> repo ~8–25 s · account ~1 min
+          <br />
+          <b className="font-semibold text-fg">Deep</b> repo ~8–25 s · account ~3–4 min
+        </span>
+      </span>
+    </div>
   )
 }
 

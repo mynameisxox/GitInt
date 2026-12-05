@@ -53,6 +53,8 @@ export interface CardActions {
   /** Looks an email or username up; `mode` overrides the depth picked in Search tools. */
   consensus: (target: string, mode?: SearchDepth) => void
   consensusReady: boolean
+  /** Searches GitHub for the commits each of these emails authored. */
+  githubSearch: (targets: string[]) => void
   /** Starts GitInt's analysis of an account or repo; its page hangs from `from`. */
   analyze: (target: Target, from: string | null) => void
   analyzeReady: boolean
@@ -361,6 +363,42 @@ function ConsensusButton({ ident, actions }: { ident: Ident; actions: CardAction
   )
 }
 
+/**
+ * GitHub's commit search on an email its account's analysis left out (it only
+ * searches the first few). Next to the Consensus button its mark alone, named
+ * on hover; alone (a noreply address), with its name. Gone once it has run:
+ * its results are in the Repositories card.
+ */
+function GitHubSearchButton({ ident, actions, compact }: { ident: Ident; actions: CardActions; compact: boolean }) {
+  const failed = !ident.searching && ident.searchJob?.state === "failed"
+  const label = ident.searching
+    ? `Searching GitHub for commits by ${ident.value}…`
+    : failed
+      ? `GitHub search failed: ${ident.searchJob?.error || "unknown error"}. Click to try again.`
+      : `Not searched with the analysis: search GitHub for the commits by ${ident.value}, the repos it was used in and its accounts`
+  return (
+    <button
+      type="button"
+      disabled={ident.searching}
+      onClick={() => actions.githubSearch([ident.value])}
+      aria-label={label}
+      title={label}
+      className={`press nodrag inline-flex h-6 shrink-0 items-center justify-center gap-1.5 rounded-md text-caption font-medium disabled:cursor-default ${
+        compact ? "w-6" : "px-2"
+      } ${failed || ident.searching ? "text-fg-subtle hover:bg-hover hover:text-fg" : "bg-ink/[0.08] text-fg hover:bg-ink/[0.14]"}`}
+    >
+      {ident.searching ? (
+        <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin-slow" strokeWidth={2} />
+      ) : failed ? (
+        <RotateCw aria-hidden="true" className="size-3.5 text-danger" strokeWidth={2} />
+      ) : (
+        <GitHubMark className="size-3.5" />
+      )}
+      {compact ? null : ident.searching ? "Searching…" : "Commits"}
+    </button>
+  )
+}
+
 function IdentRow({ ident, actions }: { ident: Ident; actions: CardActions }) {
   const shown = ident.kind === "username" ? `@${ident.value}` : ident.value
   const found = ident.accounts.length
@@ -385,11 +423,29 @@ function IdentRow({ ident, actions }: { ident: Ident; actions: CardActions }) {
             </div>
           ) : null}
         </div>
+        {ident.searchable ? <GitHubSearchButton ident={ident} actions={actions} compact={ident.pivotable} /> : null}
         {ident.pivotable ? <ConsensusButton ident={ident} actions={actions} /> : null}
       </div>
       {/* Where the link to this row's Consensus card starts: on the card's edge. */}
       <Handle type="source" id={`ident:${ident.id}`} position={Position.Right} isConnectable={false} style={{ right: -14 }} />
     </li>
+  )
+}
+
+/** Under the emails: GitHub's commit search on all those not searched yet, at once. */
+function SearchOthers({ emails, actions }: { emails: Ident[]; actions: CardActions }) {
+  const left = emails.filter((i) => i.searchable && !i.searching)
+  if (left.length < 2) return null
+  return (
+    <button
+      type="button"
+      onClick={() => actions.githubSearch(left.map((i) => i.value))}
+      title={`Search GitHub for the commits of ${left.map((i) => i.value).join(", ")}. GitHub allows 30 searches a minute: past that, they wait.`}
+      className="press nodrag mt-1 inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-caption text-fg-muted hover:bg-hover hover:text-fg"
+    >
+      <GitHubMark className="size-3.5" />
+      Search the commits of the {left.length} not searched
+    </button>
   )
 }
 
@@ -412,6 +468,7 @@ function Idents({ usernames, emails, actions }: { usernames: Ident[]; emails: Id
               <IdentRow key={i.id} ident={i} actions={actions} />
             ))}
           </ul>
+          <SearchOthers emails={emails} actions={actions} />
         </Section>
       ) : null}
     </>
@@ -447,7 +504,8 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
               {r}
             </Chip>
           ))}
-          {card.contributions.map((x) => (
+          {/* "merges only" or "named in commits" says it already: no "0 commits". */}
+          {card.contributions.filter((x) => x.commits || !x.roles.length).map((x) => (
             <Chip key={x.repo} title={`${x.repo}: ${x.first?.slice(0, 10) ?? "?"} → ${x.last?.slice(0, 10) ?? "?"}`}>
               <span className="tabular">{fmt(x.commits)}</span> commit{x.commits === 1 ? "" : "s"}
               {card.contributions.length > 1 ? <span className="text-fg-subtle">· {x.repo.split("/")[1]}</span> : null}

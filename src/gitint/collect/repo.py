@@ -5,17 +5,24 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
+from .. import depth as depths
+from ..depth import Depth
 from ..github.api import GitHubAPI, RepoRef
 from ..github.clone import CloneResult, iter_commits
 from ..github.links import blob_url, diff_url
 from ..models import EntityType, Run, Source
+from ..parallel import Background, ordered, workers_for
 from ..scan.secrets import fingerprint
 from ..scan import activity
 from ..scan.signatures import commit_signers
 from ..scan.emails import EMAIL_RE, classify
 
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-_TRAILER_RE = re.compile(r"^(?:Co-authored-by|Signed-off-by):\s*(.*?)\s*<([^>]+)>",
+# People a commit message names. A co-author wrote the commit with its author;
+# the others signed off, reviewed, tested, reported or suggested it: named, with
+# an address, but not commits of theirs.
+_TRAILER_RE = re.compile(r"^(Co-authored-by|Signed-off-by|Reviewed-by|Acked-by|Tested-by|"
+                         r"Reported-by|Suggested-by|Helped-by):\s*(.*?)\s*<([^>]+)>",
                          re.I | re.M)
 
 
@@ -27,8 +34,24 @@ def _tz_offset(iso_date: str) -> str | None:
 
 
 def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
-                 grep_patterns: list[str] | None = None) -> Run:
-    repo_meta = api.repo(ref)
+                 grep_patterns: list[str] | None = None,
+                 repo_meta: dict | None = None, depth: Depth | None = None) -> Run:
+    """`repo_meta`: the repo as the API gives it, when the caller has it already.
+    `depth`: how many lookups to make (standard by default)."""
+    depth = depths.for_api(depth or depths.STANDARD, api)
+    # The API calls and the walks through the history don't depend on each
+    # other: they run side by side.
+    with Background(4) as bg:
+        meta_of = bg.submit(api.repo, ref) if repo_meta is None else (lambda: repo_meta)
+        logins_of = bg.submit(api.commit_logins, ref)
+        commits_of = bg.submit(iter_commits, clone.path)
+        root_of = bg.submit(_root_commit, clone.path)
+        signers_of = bg.submit(commit_signers, clone.path)
+        repo_meta = meta_of()
+        email_to_login = logins_of()
+        commits = commits_of()
+        root = root_of()
+        signers = signers_of()
     repo_entity = run.upsert(
         EntityType.REPO, ref.full,
         attrs={
@@ -45,15 +68,18 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
         source=Source(kind="api", ref=ref.full),
     )
 
-    email_to_login = api.commit_logins(ref)
-    # Logins GitHub gave for recent commits: current ones. A login read from a
-    # noreply address may be one the account has since dropped.
+    _lookup_logins(run, ref, commits, email_to_login, api, depth.login_lookups)
+    # Logins GitHub gave for commits: current ones. A login read from a noreply
+    # address may be one the account has since dropped.
     current = {login.lower() for login in email_to_login.values()}
-    commits = iter_commits(clone.path)
 
     people: dict[str, dict] = {}
 
-    def register(name: str, email: str, date: str, sha: str, origin: str) -> None:
+    def register(name: str, email: str, date: str, origin: str, counted: set) -> str:
+        """`counted`: the contributors this commit was counted for already. A
+        commit counts once per person (author and committer, or author and
+        sign-off, are often the same person), and not at all for whoever merged
+        it or is only named in its message."""
         email = (email or "").strip()
         if email and not EMAIL_RE.fullmatch(email):
             email = ""
@@ -67,7 +93,7 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
             "login": login, "names": set(), "emails": {}, "commits": 0,
             "first": date, "last": date, "timezones": {}, "account_id": None,
             "former": set(), "gone": False, "activity": activity.empty(),
-            "keys": Counter(), "merged": [], "same_key": {},
+            "keys": Counter(), "merged": [], "same_key": {}, "merges": 0, "named": 0,
         })
         if login and not person["login"]:
             person["login"] = login
@@ -77,40 +103,53 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
             person["names"].add(name)
         if info:
             person["emails"].setdefault(info.email, info)
-        person["commits"] += 1
         if date:
             person["first"] = min(person["first"] or date, date)
             person["last"] = max(person["last"] or date, date)
+        if key in counted:
+            return key
+        counted.add(key)
+        if origin == "merge":
+            person["merges"] += 1
+            return key
+        if origin == "named":
+            person["named"] += 1
+            return key
+        person["commits"] += 1
+        if date:
             tz = _tz_offset(date)
             if tz:
                 person["timezones"][tz] = person["timezones"].get(tz, 0) + 1
-            if origin != "trailer":  # a co-author's hour is the author's
+            if origin != "co-author":  # a co-author's hour is the author's
                 activity.add(person["activity"], date)
         return key
 
-    root = _root_commit(clone.path)
     first_key = None
-    signers = commit_signers(clone.path)
     for c in commits:
-        key = register(c["author_name"], c["author_email"], c["author_date"], c["sha"], "author")
+        merge = c.get("merge", False)
+        counted: set = set()
+        key = register(c["author_name"], c["author_email"], c["author_date"],
+                       "merge" if merge else "author", counted)
         if c["sha"] == root:
             first_key = key
         signer = key
         if c["committer_email"] != c["author_email"]:
             signer = register(c["committer_name"], c["committer_email"], c["committer_date"],
-                              c["sha"], "committer")
+                              "merge" if merge else "committer", counted)
         # A commit is signed by whoever committed it.
         if c["sha"] in signers:
             people[signer]["keys"][signers[c["sha"]]] += 1
-        for name, email in _TRAILER_RE.findall(c["body"] or ""):
-            register(name, email, c["author_date"], c["sha"], "trailer")
+        for kind, name, email in _TRAILER_RE.findall(c["body"] or ""):
+            co_author = kind.lower() == "co-authored-by" and not merge
+            register(name, email, c["author_date"], "co-author" if co_author else "named",
+                     counted)
 
-    renamed = _follow_renames(people, current, api)
+    renamed = _follow_renames(run, people, current, api, depth.rename_lookups)
     if first_key in renamed:
         first_key = renamed[first_key]
     joined = _join_by_key(people)
     first_key = joined.get(first_key, first_key)
-    on_profile = _keys_on_profiles(people, api)
+    on_profile = _keys_on_profiles(run, people, api, depth.profile_lookups)
 
     owner = (repo_meta.get("owner") or {})
     owner_login = (owner.get("login") or "").lower() if owner.get("type") == "User" else ""
@@ -126,12 +165,15 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
             roles.append("owner")
         if key == first_key:
             roles.append("first commit")
+        if not person["commits"]:  # in the history, but no commit of theirs
+            roles.append("merges only" if person["merges"] else "named in commits")
         person_entity = run.upsert(
             EntityType.PERSON, label,
             attrs={
                 "login": person["login"],
                 "names": sorted(person["names"]),
                 "commit_count": person["commits"],
+                "merge_count": person["merges"] or None,
                 "first_commit": person["first"],
                 "last_commit": person["last"],
                 "timezones": dict(sorted(person["timezones"].items(),
@@ -187,14 +229,69 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
         "commits_scanned": len(commits),
         "contributors": len(people),
         "grep_matches": grep_matches,
+        "depth": depth.name,
     })
     return run
 
 
-RENAME_LOOKUPS = 100  # accounts looked up by id, per repo
+def _lookup_logins(run: Run, ref: RepoRef, commits: list[dict], email_to_login: dict,
+                   api: GitHubAPI, budget: int) -> None:
+    """The GitHub account of each address the recent commits didn't map, from
+    one commit of its own: GitHub ties a commit to the account holding its
+    address. The busiest addresses first, `budget` at most."""
+    count: Counter = Counter()
+    latest: dict[str, tuple[str, str]] = {}  # address -> (sha, role) of its latest commit
+    for c in commits:
+        for role in ("author", "committer"):
+            email = (c[f"{role}_email"] or "").strip()
+            if not EMAIL_RE.fullmatch(email):
+                continue
+            info = classify(email)
+            if info.is_noreply or info.is_bot or info.is_example or info.email in email_to_login:
+                continue
+            count[info.email] += 1
+            latest.setdefault(info.email, (c["sha"], role))
+    wanted = sorted(count, key=lambda e: (-count[e], e))
+    if len(wanted) > budget:
+        run.limit(f"GitHub accounts looked up for the {budget:,} busiest of "
+                  f"{len(wanted):,} addresses without one")
+    skipped = 0
+    picked = wanted[:budget]
+    if api.token:  # GraphQL: a hundred commits a query
+        size = api.GRAPHQL_BATCH
+        batches = [picked[i:i + size] for i in range(0, len(picked), size)]
+
+        def lookup_batch(batch: list[str]) -> list[str | None]:
+            nonlocal skipped
+            if not api.spare():
+                skipped += len(batch)
+                return [None] * len(batch)
+            return api.commit_logins_batch(ref, [latest[e] for e in batch])
+
+        with ordered(lookup_batch, batches, 4) as answers:
+            for batch, logins in zip(batches, answers):
+                for email, login in zip(batch, logins):
+                    if login:
+                        email_to_login[email] = login
+    else:
+        def lookup(email: str) -> str | None:
+            nonlocal skipped
+            if not api.spare():
+                skipped += 1
+                return None
+            sha, role = latest[email]
+            return api.commit_login(ref, sha, role)
+
+        with ordered(lookup, picked, workers_for(api)) as logins:
+            for email, login in zip(picked, logins):
+                if login:
+                    email_to_login[email] = login
+    if skipped:
+        run.limit(f"{skipped:,} account lookups skipped to keep API quota in reserve")
 
 
-def _follow_renames(people: dict[str, dict], current: set[str], api: GitHubAPI) -> dict[str, str]:
+def _follow_renames(run: Run, people: dict[str, dict], current: set[str], api: GitHubAPI,
+                    budget: int) -> dict[str, str]:
     """Give each contributor known by a noreply address its account's login today.
 
     "12345+oldname@users.noreply.github.com" keeps the account's id when it is
@@ -202,17 +299,41 @@ def _follow_renames(people: dict[str, dict], current: set[str], api: GitHubAPI) 
     as a former login; an account GitHub no longer has is marked gone. Returns
     old key -> new key for the contributors merged into another.
     """
-    budget = RENAME_LOOKUPS if api.token else 10
+    def wanted(person: dict | None) -> bool:
+        login = (person or {}).get("login")
+        return bool(person and login and person["account_id"] and login.lower() not in current)
+
+    # The lookups the loop below will make, made side by side beforehand. Each
+    # answer is used once; a lookup not made here is made in the loop, as before.
+    candidates = [p["account_id"] for p in people.values() if wanted(p)]
+    if len(candidates) > budget:
+        run.limit(f"renames followed for {budget:,} of {len(candidates):,} accounts")
+    ids = candidates[:budget]
+    answers: dict[int, list] = {}
+    skipped = 0
+
+    def login_of(account_id: int) -> str | None:
+        nonlocal skipped
+        if not api.spare():
+            skipped += 1
+            return None
+        return api.login_of(account_id)
+
+    with ordered(login_of, ids, workers_for(api)) as lookups:
+        for account_id, now in zip(ids, lookups):
+            answers.setdefault(account_id, []).append(now)
+
     moved: dict[str, str] = {}
     for key in list(people):
         person = people.get(key)
-        login = (person or {}).get("login")
-        if not person or not login or not person["account_id"] or login.lower() in current:
+        if not wanted(person):
             continue
+        login = person["login"]
         if budget <= 0:
             break
         budget -= 1
-        now = api.login_of(person["account_id"])
+        early = answers.get(person["account_id"])
+        now = early.pop(0) if early else login_of(person["account_id"])
         if now is None:
             continue
         if now == "":
@@ -236,6 +357,8 @@ def _follow_renames(people: dict[str, dict], current: set[str], api: GitHubAPI) 
             if (login and info.noreply_login and info.noreply_login.lower() != login
                     and info.noreply_id and info.noreply_id == person["account_id"]):
                 person["former"].add(info.noreply_login)
+    if skipped:
+        run.limit(f"{skipped:,} rename lookups skipped to keep API quota in reserve")
     return moved
 
 
@@ -244,6 +367,8 @@ def _merge(into: dict, other: dict) -> None:
     for email, info in other["emails"].items():
         into["emails"].setdefault(email, info)
     into["commits"] += other["commits"]
+    into["merges"] += other["merges"]
+    into["named"] += other["named"]
     into["first"] = min(filter(None, [into["first"], other["first"]]), default=None)
     into["last"] = max(filter(None, [into["last"], other["last"]]), default=None)
     for tz, n in other["timezones"].items():
@@ -343,20 +468,26 @@ def _join_by_key(people: dict[str, dict]) -> dict[str, str]:
     return moved
 
 
-PROFILE_LOOKUPS = 30  # contributors whose GitHub keys are fetched, the most signed first
-
-
-def _keys_on_profiles(people: dict[str, dict], api: GitHubAPI) -> dict:
-    """Signing key -> the login whose GitHub profile lists it."""
+def _keys_on_profiles(run: Run, people: dict[str, dict], api: GitHubAPI, budget: int) -> dict:
+    """Signing key -> the login whose GitHub profile lists it, for the `budget`
+    contributors who signed the most."""
     signed = sorted((p for p in people.values() if p["login"] and p["keys"]),
-                    key=lambda p: -sum(p["keys"].values()))[:PROFILE_LOOKUPS]
+                    key=lambda p: -sum(p["keys"].values()))
+    if len(signed) > budget:
+        run.limit(f"profile keys compared for the {budget:,} of {len(signed):,} signing "
+                  f"contributors who signed the most")
+    signed = signed[:budget]
     found: dict = {}
-    for person in signed:
-        gpg_ids, ssh_keys = api.signing_keys(person["login"])
-        for k in person["keys"]:
-            if (k.kind == "gpg" and k.id in gpg_ids) or (
-                    k.kind == "ssh" and k.public.split()[:2] in ssh_keys):
-                found[k] = person["login"]
+
+    def keys_of(person: dict):
+        return api.signing_keys(person["login"]) if api.spare() else (set(), [])
+
+    with ordered(keys_of, signed, workers_for(api)) as keys:
+        for person, (gpg_ids, ssh_keys) in zip(signed, keys):
+            for k in person["keys"]:
+                if (k.kind == "gpg" and k.id in gpg_ids) or (
+                        k.kind == "ssh" and k.public.split()[:2] in ssh_keys):
+                    found[k] = person["login"]
     return found
 
 
@@ -426,6 +557,7 @@ def _run_grep(run: Run, repo_path: Path, repo_entity, repo: str,
                 source=Source(kind="grep", ref=commit, detail=path))
             run.link(repo_entity, entity, "match")
         if len(seen) >= GREP_LIMIT:
+            run.limit(f"grep stopped at {GREP_LIMIT:,} matches")
             proc.kill()
             break
     proc.wait()

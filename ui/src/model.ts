@@ -49,6 +49,12 @@ export interface Ident {
   deep: boolean
   /** What GitHub's commit search found for it, when its account was analyzed. */
   search: GitHubSearch | null
+  /** An email of an analyzed account its analysis didn't search GitHub for:
+   * a search can be started from its row. */
+  searchable: boolean
+  searchJob: Job | null
+  /** GitHub's commit search on it is running (or was just asked for). */
+  searching: boolean
   /** A login the account had before (from its own noreply address). */
   former: boolean
 }
@@ -319,6 +325,14 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
   const relBetween = (src: string, dst: string) => (out.get(src) ?? []).find((e) => e.dst === dst)?.rel
 
   const pageIds = new Set(state.pages.map((p) => p.id))
+  const pageById = new Map(state.pages.map((p) => [p.id, p]))
+  /** A page's depth, and what its caps left out (the full list on hover). */
+  const depthFact = (page: Page | undefined): [string, string][] => {
+    const m = page?.meta
+    if (!m?.depth) return []
+    const limits = m.limits ?? []
+    return [["Depth", limits.length ? `${m.depth} · not exhaustive: ${limits.join(" · ")}` : m.depth]]
+  }
   const openedLogins = new Set(
     state.pages.filter((p) => p.kind !== "repo").map((p) => p.name.toLowerCase()),
   )
@@ -345,6 +359,8 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const running = job?.state === "running" || (!job && opts.pending.has(e.value.toLowerCase()))
     const deep = e.sources.some((s) => s.kind === "pivot" && s.ref === "consensus" && s.detail === "deep") || (job?.deep === true && job.state === "done")
     const search = isEmail ? searchOf(a.github_search) : null
+    const searchJob = isEmail ? (state.searches?.[e.value.toLowerCase()] ?? null) : null
+    const searching = searchJob?.state === "running" || (!searchJob && opts.pending.has(`github:${e.value.toLowerCase()}`))
     return {
       id: e.id,
       kind: isEmail ? "email" : "username",
@@ -359,6 +375,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       active: running || ran || Boolean(job) || accounts.length > 0,
       deep,
       search,
+      searchable: false,
+      searchJob,
+      searching,
       former: false,
     }
   }
@@ -412,6 +431,8 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     ],
     emails: linked(owner, "email")
       .map(ident)
+      // Only on an analyzed account's card: its Repositories card shows the results.
+      .map((i) => ({ ...i, searchable: pageIds.has(owner) && !i.search && i.flag !== "bot" && i.flag !== "example" }))
       .sort((a, b) => Number(b.pivotable) - Number(a.pivotable) || a.value.localeCompare(b.value)),
   })
 
@@ -449,6 +470,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const ssh = linked(e.id, "ssh_key").length
     const gpg = (out.get(e.id) ?? []).some((x) => x.rel === "gpg_key")
     if (ssh || gpg) facts.push(["Keys", [gpg && "GPG", ssh && `${ssh} SSH`].filter(Boolean).join(" · ")])
+    facts.push(...depthFact(pageById.get(e.id)))
     const former: string[] = Array.isArray(a.former_logins) ? a.former_logins.map(String) : []
     const gone = a.account_gone === true
     if (gone) facts.push(["Account", "deleted from GitHub"])
@@ -521,6 +543,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     if (a.created_at) facts.push(["Created", String(a.created_at).slice(0, 10)])
     if (a.verified) facts.push(["Verified", "domain verified by GitHub"])
     if (a.followers != null) facts.push(["Network", `${fmt(a.followers)} followers`])
+    facts.push(...depthFact(pageById.get(e.id)))
     return {
       kind: "org",
       id: e.id,
@@ -548,6 +571,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     if (meta?.commits_scanned != null)
       facts.push(["Scanned", `${fmt(meta.commits_scanned)} commits${meta.clone_light ? " · light clone, no secret scan" : ""}`])
     if (a.homepage) facts.push(["Homepage", a.homepage])
+    facts.push(...depthFact(page))
     return {
       kind: "repo",
       id: e.id,
@@ -694,8 +718,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
           label: String(x.attrs.description || files[0] || x.value),
           url: x.attrs.url ?? null,
           avatar: null,
-          detail: [x.attrs.description ? files.join(", ") : files.slice(1).join(", "), x.attrs.languages?.join(", ")].filter(Boolean).join(" · ") || null,
-          fork: false,
+          // A fork: its earlier revisions, and their addresses, are another account's.
+          detail: [x.attrs.fork_of ? `fork of ${x.attrs.fork_of}` : null, x.attrs.description ? files.join(", ") : files.slice(1).join(", "), x.attrs.languages?.join(", ")].filter(Boolean).join(" · ") || null,
+          fork: Boolean(x.attrs.fork_of),
           pushed: x.attrs.updated_at ? String(x.attrs.updated_at).slice(0, 10) : null,
           tag: secrets ? { label: `${secrets} secret${secrets === 1 ? "" : "s"}`, title: "Secrets found in this gist's history" } : null,
           opened: false,
