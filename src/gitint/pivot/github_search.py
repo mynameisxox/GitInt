@@ -14,7 +14,7 @@ from datetime import datetime
 from ..github.api import GitHubAPI
 from ..models import EntityType, Run, Source
 
-PAGES = 5  # 100 commits each; the search gives at most 1,000
+PAGES = 10  # 100 commits each: all the search gives (1,000)
 
 
 class SearchError(RuntimeError):
@@ -22,16 +22,23 @@ class SearchError(RuntimeError):
 
 
 def search_email(api: GitHubAPI, email: str, pages: int = PAGES) -> dict:
+    """Its latest `pages` hundred commits. Stopped by GitHub past the first
+    page, what was fetched is kept (its "fetched" is below its "total")."""
     items: list[dict] = []
     total = 0
     for page in range(1, pages + 1):
         r = _get(api, email, page)
+        error = None
         if r.status_code in (403, 429):
-            raise SearchError("GitHub's search limit is reached: try again in a minute")
-        if r.status_code == 422:
-            raise SearchError("GitHub can't search this address")
-        if r.status_code != 200:
-            raise SearchError(f"GitHub answered {r.status_code}")
+            error = "GitHub's search limit is reached: try again in a minute"
+        elif r.status_code == 422:
+            error = "GitHub can't search this address"
+        elif r.status_code != 200:
+            error = f"GitHub answered {r.status_code}"
+        if error:
+            if items:
+                break
+            raise SearchError(error)
         data = r.json()
         total = data.get("total_count") or 0
         batch = [i for i in data.get("items") or [] if isinstance(i, dict)]

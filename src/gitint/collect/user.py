@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .. import depth as depths
+from ..depth import Depth
 from ..github.api import GitHubAPI
 from .gists import collect_gists
 from ..github.social import gather, readme_emails
@@ -9,18 +11,16 @@ from ..pivot.github_search import SearchError, record_search, search_email
 from ..scan import activity
 from ..scan.emails import EMAIL_RE, classify, extract
 
-FOLLOW_LIMIT = 50
-SEARCHED_EMAILS = 4  # addresses searched on GitHub, theirs before noreply ones
-SEARCH_PAGES = 3  # 100 commits each
-
-
-def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
+def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int | None = None,
                  on_step=None, profile: dict | None = None,
                  trufflehog: str | None = None, gitleaks: str | None = None,
-                 emails: list[str] | None = None) -> Run:
+                 emails: list[str] | None = None, depth: Depth | None = None) -> Run:
     """`trufflehog` and `gitleaks`, when given, scan the account's gists for
     secrets. `emails`: addresses already tied to the account (its commits in a
-    repo analyzed), searched on GitHub with its own."""
+    repo analyzed), searched on GitHub with its own. `depth` sets the caps
+    (standard by default); `max_repos` overrides its own."""
+    depth = depths.for_api(depth or depths.STANDARD, api)
+    max_repos = max_repos or depth.max_repos
     def step(msg: str) -> None:
         if on_step:
             on_step(msg)
@@ -38,19 +38,23 @@ def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
             "gpg": bg.submit(api.gpg_text, login),
             "ssh": bg.submit(api.ssh_keys, login),
             "orgs": bg.submit(api.user_orgs, login),
-            "dates": bg.submit(api.commit_dates, login),
-            "followers": bg.submit(api.user_follows, login, "followers", limit=FOLLOW_LIMIT),
-            "following": bg.submit(api.user_follows, login, "following", limit=FOLLOW_LIMIT),
+            "dates": bg.submit(api.commit_dates, login, pages=depth.activity_pages),
+            "followers": bg.submit(api.user_follows, login, "followers",
+                                   limit=depth.shown_follows),
+            "following": bg.submit(api.user_follows, login, "following",
+                                   limit=depth.shown_follows),
             "repos": bg.submit(api.user_repos, login, limit=max_repos),
-            "gists": bg.submit(api.user_gists, login),
+            "gists": bg.submit(api.user_gists, login, limit=depth.gists_listed),
         }
-        _analyze_user(run, login, api, profile, later, step, trufflehog, gitleaks, emails)
+        _analyze_user(run, login, api, profile, later, step, trufflehog, gitleaks, emails,
+                      depth, max_repos)
+    run.meta["depth"] = depth.name
     return run
 
 
 def _analyze_user(run: Run, login: str, api: GitHubAPI, profile: dict, later: dict,
                   step, trufflehog: str | None, gitleaks: str | None,
-                  emails: list[str] | None) -> None:
+                  emails: list[str] | None, depth: Depth, max_repos: int) -> None:
     person = run.upsert(
         EntityType.PERSON, login,
         attrs={
@@ -142,6 +146,8 @@ def _analyze_user(run: Run, login: str, api: GitHubAPI, profile: dict, later: di
 
     step("repos…")
     repos = [r for r in later["repos"]() if isinstance(r, dict)]
+    if (profile.get("public_repos") or 0) > len(repos) == max_repos:
+        run.limit(f"repos: the {max_repos:,} latest pushed of {profile['public_repos']:,}")
     for repo in repos:
         repo_entity = run.upsert(
             EntityType.REPO, repo["full_name"],
@@ -155,9 +161,18 @@ def _analyze_user(run: Run, login: str, api: GitHubAPI, profile: dict, later: di
 
     own = [r for r in repos if not r.get("fork")]
 
+    more = skipped = 0
+
     def identities(repo: dict) -> list:
+        nonlocal more, skipped
+        if not api.spare():
+            skipped += 1
+            return []
         owner, name = repo["full_name"].split("/", 1)
-        return api.commit_identities(owner, name, login)
+        found, truncated = api.commit_identities(owner, name, login,
+                                                 limit=depth.commits_per_repo)
+        more += truncated
+        return found
 
     with ordered(identities, own, workers_for(api)) as found:
         for i, (repo, idents) in enumerate(zip(own, found), 1):
@@ -171,36 +186,61 @@ def _analyze_user(run: Run, login: str, api: GitHubAPI, profile: dict, later: di
                     names.add(commit_name)
                     person.attrs["commit_names"] = sorted(names)
 
+    if more:
+        run.limit(f"commit emails: their latest {depth.commits_per_repo:,} commits in each "
+                  f"repo, {more} of which have more")
+    if skipped:
+        run.limit(f"commit emails: {skipped} repos skipped to keep API quota in reserve")
+
     step("gists…")
+    gists = later["gists"]()
+    if (profile.get("public_gists") or 0) > len(gists) == depth.gists_listed:
+        run.limit(f"gists: the {depth.gists_listed:,} latest updated listed, "
+                  f"of {profile['public_gists']:,}")
     collect_gists(run, person, login, api, add_email, trufflehog, gitleaks, on_step=step,
-                  gists=later["gists"]())
+                  gists=gists, cloned=depth.gists_cloned)
 
     for address in emails or []:
         if EMAIL_RE.fullmatch(address):
             add_email(address, Source(kind="commit", ref="session"))
-    search_emails(run, person, api, step)
+    search_emails(run, person, api, step, depth.searched_emails, depth.search_pages)
 
     run.meta.setdefault("users", []).append(login)
 
 
-def search_emails(run: Run, person, api: GitHubAPI, step) -> None:
-    """GitHub's commit search on the account's addresses: the repos each was used
-    in, beyond the account's own. Its own addresses first, then noreply ones;
-    the search's limit (30 a minute) stops it early, noted in the run."""
+def unsearched_emails(run: Run, person) -> list:
+    """The account's addresses GitHub's commit search wasn't run on yet: its own
+    before noreply ones, the most seen (commits, gists, profile…) first."""
     ids = {e.dst for e in run.edges if e.src == person.id and e.rel == "email"}
     found = [run.entities[i] for i in ids if i in run.entities]
-    found = [e for e in found if not (e.attrs.get("bot") or e.attrs.get("example"))]
-    found.sort(key=lambda e: (bool(e.attrs.get("noreply")), e.value))
-    limit = SEARCHED_EMAILS if api.token else 1
+    found = [e for e in found if not (e.attrs.get("bot") or e.attrs.get("example")
+                                      or "github_search" in e.attrs)]
+    found.sort(key=lambda e: (bool(e.attrs.get("noreply")), -len(e.sources), e.value))
+    return found
+
+
+def search_emails(run: Run, person, api: GitHubAPI, step, limit: int, pages: int) -> None:
+    """GitHub's commit search on the account's addresses: the repos each was used
+    in, beyond the account's own. Past the search's limit (30 a minute) a search
+    waits for it; one GitHub still refuses is noted in the run and left for the
+    menu's "search more" (its partial results kept if it got past a page)."""
+    found = unsearched_emails(run, person)
     searched = found[:limit]
-    # Searched side by side, recorded in order: past an error, as before, the
-    # searches after it are not recorded.
-    with ordered(lambda e: search_email(api, e.value, pages=SEARCH_PAGES), searched,
-                 workers_for(api)) as results:
-        for i, email in enumerate(searched, 1):
-            step(f"repos with commits by {email.value} ({i}/{min(limit, len(found))})…")
-            try:
-                record_search(run, email.value, next(results))
-            except SearchError as exc:
-                run.meta["github_search_error"] = str(exc)
-                break
+    run.meta.pop("github_search_error", None)
+
+    def search(email):
+        try:
+            return search_email(api, email.value, pages=pages)
+        except SearchError as exc:
+            return exc
+
+    # Searched side by side (GitHub's search limit is waited for), recorded in order.
+    with ordered(search, searched, workers_for(api)) as results:
+        for i, (email, found) in enumerate(zip(searched, results), 1):
+            step(f"repos with commits by {email.value} ({i}/{len(searched)})…")
+            if isinstance(found, SearchError):
+                run.meta["github_search_error"] = str(found)
+            else:
+                record_search(run, email.value, found)
+    left = len(unsearched_emails(run, person))
+    run.meta["emails_not_searched"] = left

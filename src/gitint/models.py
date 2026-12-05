@@ -87,6 +87,12 @@ class Run:
             entity.add_source(source)
         return entity
 
+    def limit(self, note: str) -> None:
+        """Note what a cap left out, shown with the page: the run is not exhaustive."""
+        notes = self.meta.setdefault("limits", [])
+        if note not in notes:
+            notes.append(note)
+
     def link(self, src: Entity, dst: Entity, rel: str) -> None:
         key = (src.id, dst.id, rel)
         seen = _index(self, "_edge_keys", self.edges, lambda e: (e.src, e.dst, e.rel))

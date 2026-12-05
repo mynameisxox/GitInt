@@ -57,6 +57,7 @@ def state(session: Session) -> dict:
         "jobs": jobs,
         "analyses": analyses,
         "analyze": session.config is not None,
+        "depth": session.config.depth if session.config else None,
         "busy": session.busy,
         "consensus": bool(external.TOOLS["consensus"].path()),
         "save": {"name": session.save_name, "at": session.saved_at,
@@ -67,7 +68,7 @@ def state(session: Session) -> dict:
 
 def _page_meta(meta: dict) -> dict:
     keys = ("commits_scanned", "contributors", "clone_light", "secrets_scanned", "secrets_skipped",
-            "secret_tools", "grep_matches")
+            "secret_tools", "grep_matches", "depth", "limits")
     return {k: meta[k] for k in keys if k in meta}
 
 
@@ -149,6 +150,7 @@ class _Handler(BaseHTTPRequestHandler):
             parent = str(body.get("parent") or "") or None
             deep = body.get("mode") == "deep"
             grep = str(body.get("grep") or "") or None
+            depth = str(body.get("depth") or "") or None
         except (ValueError, AttributeError):
             return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
         session = self.server.session
@@ -165,7 +167,7 @@ class _Handler(BaseHTTPRequestHandler):
             if self.path == "/api/consensus":
                 job = session.start_consensus(target, deep)
             else:
-                job = session.start_analysis(kind, target, parent, grep)
+                job = session.start_analysis(kind, target, parent, grep, depth)
         except LookupError as exc:
             return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except RuntimeError as exc:

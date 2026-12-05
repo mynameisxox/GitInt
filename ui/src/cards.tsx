@@ -447,7 +447,8 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
               {r}
             </Chip>
           ))}
-          {card.contributions.map((x) => (
+          {/* "merges only" or "named in commits" says it already: no "0 commits". */}
+          {card.contributions.filter((x) => x.commits || !x.roles.length).map((x) => (
             <Chip key={x.repo} title={`${x.repo}: ${x.first?.slice(0, 10) ?? "?"} → ${x.last?.slice(0, 10) ?? "?"}`}>
               <span className="tabular">{fmt(x.commits)}</span> commit{x.commits === 1 ? "" : "s"}
               {card.contributions.length > 1 ? <span className="text-fg-subtle">· {x.repo.split("/")[1]}</span> : null}

@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import depth as depths
 from .models import EntityType, Run, entity_id
 from .pivot.consensus import record_pivot, run_consensus_cmd
 from .tools import external
@@ -19,7 +20,6 @@ if TYPE_CHECKING:
 
 ACCOUNT_JOBS = 3  # user and organization analyses: GitHub API calls only
 REPO_JOBS = 1  # a clone, then TruffleHog and Gitleaks, which use every core already
-MAX_REPOS = 100
 PR_REFS_LIMIT = 1000  # above, a repo's pull requests are left out (the terminal asks)
 _LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
@@ -49,6 +49,7 @@ class Analysis:
     target: str
     parent: str | None
     grep: str | None = None  # a repo's extra regex, as `gitint repo --grep`
+    depth: str = "standard"  # fast, standard or deep, as `--depth`
     state: str = "running"  # running, done, failed
     error: str = ""
 
@@ -214,7 +215,7 @@ class Session:
         return accounts, repos
 
     def start_analysis(self, kind: str, target: str, parent: str | None,
-                       grep: str | None = None) -> Analysis:
+                       grep: str | None = None, depth: str | None = None) -> Analysis:
         """Analyze an account or a repo of the session in the background, as the
         terminal would, without its questions; raises LookupError or RuntimeError."""
         if self.config is None:
@@ -226,6 +227,9 @@ class Session:
         value = known.get(target.strip().lower())
         if value is None:
             raise LookupError(f"not a{'n account' if kind == 'account' else ' repo'} of this session")
+        depth = depth or self.config.depth
+        if depth not in depths.DEPTHS:
+            raise LookupError("depth: fast, standard or deep")
         if grep:
             problem = grep_problem(grep)
             if problem:
@@ -238,7 +242,8 @@ class Session:
             if job and job.state == "running":
                 return job
             job = self.analyses[key] = Analysis(kind, value, parent,
-                                                grep if kind == "repo" and grep else None)
+                                                grep if kind == "repo" and grep else None,
+                                                depth=depth)
         threading.Thread(target=self._analyze, args=(job,), daemon=True).start()
         return job
 
@@ -264,11 +269,12 @@ class Session:
             profile = api.user(job.target)
             if profile.get("type") == "Organization":
                 run = Run(target=job.target, kind="org")
-                name = analyze_org(run, job.target, api, max_repos=MAX_REPOS)
+                name = analyze_org(run, job.target, api, depth=depths.get(job.depth))
                 self.add("org", name, run, job.parent)
             else:
                 run = Run(target=job.target, kind="user")
-                analyze_user(run, job.target, api, max_repos=MAX_REPOS, profile=profile,
+                analyze_user(run, job.target, api, profile=profile,
+                             depth=depths.get(job.depth),
                              trufflehog=external.TOOLS["trufflehog"].path(),
                              gitleaks=external.TOOLS["gitleaks"].path(),
                              emails=self.emails_of(job.target))
@@ -304,11 +310,15 @@ class Session:
                 raise LookupError(f"repository not found: {ref.full}")
             light = (meta.get("size") or 0) / 1024 > cfg.large_repo_mb
             run = Run(target=ref.full, kind="repo")
+            prs = count_pr_refs(ref)
             clone = clone_repo(ref, cfg.cache_dir, light=light,
-                               include_pr_refs=count_pr_refs(ref) <= PR_REFS_LIMIT)
+                               include_pr_refs=prs <= PR_REFS_LIMIT)
+            if prs > PR_REFS_LIMIT:
+                run.limit(f"{prs:,} pull requests left out (over {PR_REFS_LIMIT:,}: "
+                          f"gitint repo asks)")
             try:
                 analyze_repo(run, ref, clone, api, grep_patterns=[job.grep] if job.grep else None,
-                             repo_meta=meta)
+                             repo_meta=meta, depth=depths.get(job.depth))
                 th, gl = external.TOOLS["trufflehog"].path(), external.TOOLS["gitleaks"].path()
                 if light:
                     run.meta["secrets_skipped"] = "light clone"

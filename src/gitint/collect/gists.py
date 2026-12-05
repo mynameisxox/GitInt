@@ -15,7 +15,6 @@ from ..scan.emails import EMAIL_RE
 from ..parallel import ordered
 from ..scan.secrets import record_outputs, tool_outputs
 
-CLONED = 30  # gists cloned (emails, secrets), the latest updated first
 MAX_KB = 5_000  # a gist bigger than this is listed, not cloned
 WORKERS = 6  # gists cloned and scanned at once (git over HTTPS, not the API)
 
@@ -41,8 +40,9 @@ def _fetch(work: Path, gid: str, trufflehog: str | None, gitleaks: str | None):
 
 def collect_gists(run: Run, person: Entity, login: str, api: GitHubAPI, add_email,
                   trufflehog: str | None = None, gitleaks: str | None = None,
-                  on_step=None, gists: list[dict] | None = None) -> None:
-    """`gists`: the account's gists, when the caller has them already."""
+                  on_step=None, gists: list[dict] | None = None, cloned: int = 100) -> None:
+    """`gists`: the account's gists, when the caller has them already. The
+    `cloned` latest updated are cloned (emails, secrets)."""
     gists = api.user_gists(login) if gists is None else gists
     if not gists:
         return
@@ -51,7 +51,7 @@ def collect_gists(run: Run, person: Entity, login: str, api: GitHubAPI, add_emai
     # The gists to clone, cloned and scanned side by side; what they hold is
     # recorded below in the gists' order.
     to_clone = [g["id"] for i, g in enumerate(gists)
-                if g.get("id") and i < CLONED and _size(g) <= MAX_KB * 1024]
+                if g.get("id") and i < cloned and _size(g) <= MAX_KB * 1024]
     fetched = ordered(lambda gid: _fetch(work, gid, trufflehog, gitleaks), to_clone, WORKERS)
     try:
         for i, g in enumerate(gists):
@@ -72,12 +72,12 @@ def collect_gists(run: Run, person: Entity, login: str, api: GitHubAPI, add_emai
                 "comments": g.get("comments") or 0,
             }, source=Source(kind="api", ref=f"users/{login}/gists"))
             run.link(person, gist, "gist")
-            if i >= CLONED or size > MAX_KB * 1024:
+            if i >= cloned or size > MAX_KB * 1024:
                 continue
             if on_step:
-                on_step(f"gist {i + 1}/{min(len(gists), CLONED)}…")
-            cloned, log, outputs = next(fetched)
-            if not cloned:
+                on_step(f"gist {i + 1}/{min(len(gists), cloned)}…")
+            ok, log, outputs = next(fetched)
+            if not ok:
                 continue
             gist.attrs["cloned"] = True
             commits = 0
@@ -92,6 +92,9 @@ def collect_gists(run: Run, person: Entity, login: str, api: GitHubAPI, add_emai
             gist.attrs["revisions"] = commits
             if trufflehog or gitleaks:
                 record_outputs(run, outputs, f"{login}/{gid}", entity=gist, link=gist_url)
+        if len(gists) > cloned:
+            run.limit(f"gists: the {cloned:,} latest updated cloned and scanned, "
+                      f"of {len(gists):,}")
     finally:
         fetched.close()  # waits for the clones still running before their folder goes
         shutil.rmtree(work, ignore_errors=True)

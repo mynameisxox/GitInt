@@ -319,6 +319,14 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
   const relBetween = (src: string, dst: string) => (out.get(src) ?? []).find((e) => e.dst === dst)?.rel
 
   const pageIds = new Set(state.pages.map((p) => p.id))
+  const pageById = new Map(state.pages.map((p) => [p.id, p]))
+  /** A page's depth, and what its caps left out (the full list on hover). */
+  const depthFact = (page: Page | undefined): [string, string][] => {
+    const m = page?.meta
+    if (!m?.depth) return []
+    const limits = m.limits ?? []
+    return [["Depth", limits.length ? `${m.depth} · not exhaustive: ${limits.join(" · ")}` : m.depth]]
+  }
   const openedLogins = new Set(
     state.pages.filter((p) => p.kind !== "repo").map((p) => p.name.toLowerCase()),
   )
@@ -449,6 +457,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const ssh = linked(e.id, "ssh_key").length
     const gpg = (out.get(e.id) ?? []).some((x) => x.rel === "gpg_key")
     if (ssh || gpg) facts.push(["Keys", [gpg && "GPG", ssh && `${ssh} SSH`].filter(Boolean).join(" · ")])
+    facts.push(...depthFact(pageById.get(e.id)))
     const former: string[] = Array.isArray(a.former_logins) ? a.former_logins.map(String) : []
     const gone = a.account_gone === true
     if (gone) facts.push(["Account", "deleted from GitHub"])
@@ -521,6 +530,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     if (a.created_at) facts.push(["Created", String(a.created_at).slice(0, 10)])
     if (a.verified) facts.push(["Verified", "domain verified by GitHub"])
     if (a.followers != null) facts.push(["Network", `${fmt(a.followers)} followers`])
+    facts.push(...depthFact(pageById.get(e.id)))
     return {
       kind: "org",
       id: e.id,
@@ -548,6 +558,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     if (meta?.commits_scanned != null)
       facts.push(["Scanned", `${fmt(meta.commits_scanned)} commits${meta.clone_light ? " · light clone, no secret scan" : ""}`])
     if (a.homepage) facts.push(["Homepage", a.homepage])
+    facts.push(...depthFact(page))
     return {
       kind: "repo",
       id: e.id,

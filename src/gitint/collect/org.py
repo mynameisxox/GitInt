@@ -2,15 +2,17 @@ from __future__ import annotations
 
 from ..github.api import GitHubAPI
 from ..github.social import gather, readme_emails
+from .. import depth as depths
+from ..depth import Depth
 from ..models import EntityType, Run, Source
 from ..parallel import Background, workers_for
 from ..scan.emails import classify
 
-MEMBERS_SHOWN = 50
-
-
-def analyze_org(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
-                on_step=None) -> str:
+def analyze_org(run: Run, login: str, api: GitHubAPI, max_repos: int | None = None,
+                on_step=None, depth: Depth | None = None) -> str:
+    """`depth` sets the caps (standard by default); `max_repos` overrides its own."""
+    depth = depth or depths.STANDARD
+    max_repos = max_repos or depth.max_repos
     def step(msg: str) -> None:
         if on_step:
             on_step(msg)
@@ -27,10 +29,12 @@ def analyze_org(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
             "members": bg.submit(api.org_members_page, login, 1),
             "repos": bg.submit(api.org_repos, login, limit=max_repos),
         }
-        return _analyze_org(run, login, profile, later, step)
+        run.meta["depth"] = depth.name
+        return _analyze_org(run, login, profile, later, step, depth, max_repos)
 
 
-def _analyze_org(run: Run, login: str, profile: dict, later: dict, step) -> str:
+def _analyze_org(run: Run, login: str, profile: dict, later: dict, step, depth: Depth,
+                 max_repos: int) -> str:
     org = run.upsert(
         EntityType.ORG, login,
         attrs={
@@ -73,7 +77,7 @@ def _analyze_org(run: Run, login: str, profile: dict, later: dict, step) -> str:
     step("members…")
     members = later["members"]()
     org.attrs["members_first_page"] = len(members)
-    for m in members[:MEMBERS_SHOWN]:
+    for m in members[:depth.shown_members]:
         member = run.upsert(EntityType.USERNAME, m["login"],
                             attrs={"profile": f"https://github.com/{m['login']}",
                                    "account_id": m.get("id")},
@@ -81,7 +85,10 @@ def _analyze_org(run: Run, login: str, profile: dict, later: dict, step) -> str:
         run.link(org, member, "member")
 
     step("repos…")
-    for repo in later["repos"]():
+    repos = later["repos"]()
+    if (profile.get("public_repos") or 0) > len(repos) == max_repos:
+        run.limit(f"repos: the {max_repos:,} latest pushed of {profile['public_repos']:,}")
+    for repo in repos:
         if not isinstance(repo, dict):
             continue
         repo_entity = run.upsert(

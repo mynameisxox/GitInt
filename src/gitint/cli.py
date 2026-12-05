@@ -15,7 +15,8 @@ from rich.text import Text
 
 from .collect.repo import analyze_repo
 from .collect.org import analyze_org
-from .collect.user import analyze_user
+from .collect.user import analyze_user, search_emails
+from . import depth as depths
 from .config import Config
 from .github import GitHubAPI, clone_repo, count_pr_refs, parse_repo_url, parse_user, remove_clone
 from .models import EntityType, Run, entity_id
@@ -86,6 +87,19 @@ def _ensure(name: str, cfg: Config) -> str | None:
             return None
     console.print(f"[green]✓[/] {name} installed")
     return path
+
+
+def _config(depth: str | None) -> Config:
+    cfg = Config.load()
+    if depth is not None:
+        if depth not in depths.DEPTHS:
+            raise typer.BadParameter("fast, standard or deep", param_hint="--depth")
+        cfg.depth = depth
+    return cfg
+
+
+def _depth(cfg: Config):
+    return depths.get(cfg.depth)
 
 
 def _api(cfg: Config) -> GitHubAPI:
@@ -166,10 +180,13 @@ def repo(
     grep: list[str] = typer.Option(None, "--grep", help="Extra regex to search for (repeatable)."),
     live: bool = typer.Option(False, "--live", help="Show Consensus output live, one target at a time."),
     keep_cache: bool = typer.Option(False, "--keep-cache", help="Keep the cloned repo after the run."),
+    depth: str = typer.Option(None, "--depth", metavar="fast|standard|deep",
+                              help="How far to dig: fast, standard (default) or deep."),
     no_ui: bool = typer.Option(False, "--no-ui", help="Don't serve the graph view."),
 ):
     """Clones the repo (all branches, tags and pull requests) and lists everyone who
-    committed: names, emails, GitHub logins, commit timezones and co-authors. Then
+    committed, merged or is named in a commit: names, emails, GitHub logins,
+    commit timezones and co-authors (--depth sets how many logins are looked up). Then
     scans the whole history for secrets with trufflehog and gitleaks, plus your own
     --grep patterns. Each finding links to its source on GitHub.
     """
@@ -182,7 +199,7 @@ def repo(
             re.compile(pattern)
         except re.error as exc:
             raise typer.BadParameter(f"{pattern!r}: {exc}", param_hint="--grep")
-    cfg = Config.load()
+    cfg = _config(depth)
     _start_ui(no_ui, cfg)
     api = _api(cfg)
     try:
@@ -238,8 +255,11 @@ def _collect_repo(cfg: Config, api: GitHubAPI, ref, *, full: bool, light: bool,
     console.print(f"[cyan]Cloned[/] {ref.full} ({mode}"
                   + (f", {prs:,} pull requests" if include_prs and prs else
                      ", without pull requests" if prs else "") + ")")
+    if prs and not include_prs:
+        run.limit(f"{prs:,} pull requests left out")
     try:
-        analyze_repo(run, ref, clone, api, grep_patterns=grep, repo_meta=meta)
+        analyze_repo(run, ref, clone, api, grep_patterns=grep, repo_meta=meta,
+                     depth=_depth(cfg))
         if no_secrets:
             run.meta["secrets_skipped"] = "--no-secrets"
         elif use_light:
@@ -269,20 +289,24 @@ def _collect_repo(cfg: Config, api: GitHubAPI, ref, *, full: bool, light: bool,
 @app.command(cls=_Command, short_help="Analyze a user: profile, GPG/SSH keys, orgs and repos.")
 def user(
     login: str = typer.Argument(..., help="GitHub username or profile URL."),
-    max_repos: int = typer.Option(100, "--max-repos", help="Cap on repos listed."),
+    max_repos: int = typer.Option(None, "--max-repos",
+                                  help="Cap on repos listed (default: set by --depth)."),
+    depth: str = typer.Option(None, "--depth", metavar="fast|standard|deep",
+                              help="How far to dig: fast, standard (default) or deep."),
     live: bool = typer.Option(False, "--live", help="Show Consensus output live, one target at a time."),
     no_ui: bool = typer.Option(False, "--no-ui", help="Don't serve the graph view."),
 ):
     """Collects the public profile (name, company, location, bio, public email),
-    the emails found in their GPG keys and in the commits of their own repos, their
-    SSH keys, organizations, followers and following (first 50 each) and repos
-    (latest 25 shown).
+    the emails found in their GPG keys, the commits of their own repos and their
+    gists, the repos GitHub's commit search finds for those emails, their SSH keys,
+    organizations, followers, following and repos. --depth sets how many of each
+    are read; the page says what a cap left out.
     """
     try:
         login = parse_user(login)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="LOGIN")
-    cfg = Config.load()
+    cfg = _config(depth)
     _start_ui(no_ui, cfg)
     api = _api(cfg)
     try:
@@ -292,7 +316,7 @@ def user(
         api.close()
 
 
-def _user_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
+def _user_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int | None = None,
                live: bool = False, parent: str | None = None) -> bool:
     run = Run(target=login, kind="user")
     try:
@@ -302,6 +326,7 @@ def _user_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
             is_org = profile.get("type") == "Organization"
             if not is_org:
                 analyze_user(run, login, api, max_repos=max_repos, profile=profile,
+                             depth=_depth(cfg),
                              on_step=lambda m: status.update(f"[cyan]Collecting {login} — {m}[/]"),
                              trufflehog=external.TOOLS["trufflehog"].path(),
                              gitleaks=external.TOOLS["gitleaks"].path())
@@ -322,19 +347,22 @@ def _user_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
 @app.command(cls=_Command, short_help="Analyze an organization: profile, public members and repos.")
 def org(
     login: str = typer.Argument(..., help="Organization login or URL."),
-    max_repos: int = typer.Option(100, "--max-repos", help="Cap on repos listed."),
+    max_repos: int = typer.Option(None, "--max-repos",
+                                  help="Cap on repos listed (default: set by --depth)."),
+    depth: str = typer.Option(None, "--depth", metavar="fast|standard|deep",
+                              help="How far to dig: fast, standard (default) or deep."),
     live: bool = typer.Option(False, "--live", help="Show Consensus output live, one target at a time."),
     no_ui: bool = typer.Option(False, "--no-ui", help="Don't serve the graph view."),
 ):
     """Collects the organization's public profile (name, description, location,
-    blog, email, creation date), its public members (first 50 shown) and its repos
-    (latest 25 shown).
+    blog, email, creation date), its public members and its repos. --depth sets
+    how many of each are read; the page says what a cap left out.
     """
     try:
         login = parse_user(login)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="LOGIN")
-    cfg = Config.load()
+    cfg = _config(depth)
     _start_ui(no_ui, cfg)
     api = _api(cfg)
     try:
@@ -344,13 +372,14 @@ def org(
         api.close()
 
 
-def _org_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int = 100,
+def _org_flow(cfg: Config, api: GitHubAPI, login: str, *, max_repos: int | None = None,
               live: bool = False, parent: str | None = None) -> bool:
     run = Run(target=login, kind="org")
     try:
         with _busy(f"Analyzing {login}"), \
                 console.status(f"[cyan]Collecting {login}…[/]") as status:
-            login = analyze_org(run, login, api, max_repos=max_repos, on_step=lambda m:
+            login = analyze_org(run, login, api, max_repos=max_repos, depth=_depth(cfg),
+                                on_step=lambda m:
                                 status.update(f"[cyan]Collecting {login} — {m}[/]"))
     except LookupError as exc:
         console.print(f"[red]{exc}[/]")
@@ -730,7 +759,7 @@ def _with_consensus(items: list, cfg: Config, run: Run, live: bool) -> list:
 
 
 def _account_flow(cfg: Config, api: GitHubAPI, login: str, *, live: bool,
-                  parent: str | None, max_repos: int = 100) -> bool:
+                  parent: str | None, max_repos: int | None = None) -> bool:
     """User or organization, whichever `login` is."""
     return _user_flow(cfg, api, login, max_repos=max_repos, live=live, parent=parent)
 
@@ -786,7 +815,7 @@ def _pick_contributor(run: Run, owner: str, is_org: bool) -> str | None:
 
 
 def _user_menu(cfg: Config, api: GitHubAPI, run: Run, login: str, live: bool,
-               parent: str | None = None, max_repos: int = 100) -> None:
+               parent: str | None = None, max_repos: int | None = None) -> None:
     import questionary
 
     person = run.entities[entity_id(EntityType.PERSON, login)]
@@ -807,6 +836,14 @@ def _user_menu(cfg: Config, api: GitHubAPI, run: Run, login: str, live: bool,
                 f"{k.capitalize()} ({person.attrs[k]:,})", k) for k in kinds])
         return analyze(_pick_account(pager(kind)))
 
+    def search_more() -> bool:
+        depth = depths.for_api(_depth(cfg), api)
+        with console.status("[cyan]Searching GitHub…[/]") as status:
+            search_emails(run, person, api, lambda m: status.update(f"[cyan]Searching — {m}[/]"),
+                          limit=run.meta.get("emails_not_searched") or 0,
+                          pages=depth.search_pages)
+        return True
+
     def pick_org() -> bool:
         orgs = [o.value for o in _linked(run, person.id, "member_of")]
         picked = _pick_name("Which organization? (Ctrl+C to go back)", orgs)
@@ -824,6 +861,10 @@ def _user_menu(cfg: Config, api: GitHubAPI, run: Run, login: str, live: bool,
             items.append(("Followers/following analysis", pick_follow))
         if _linked(run, person.id, "member_of"):
             items.append(("Org analysis", pick_org))
+        left = run.meta.get("emails_not_searched") or 0
+        if left:
+            items.append((f"Search GitHub for commits by {left} more "
+                          f"email{'s' if left > 1 else ''}", search_more))
         _repo_items(items, cfg, api, run, _linked(run, person.id, "owns"), login, live)
         return _with_consensus(items, cfg, run, live)
 
@@ -831,7 +872,7 @@ def _user_menu(cfg: Config, api: GitHubAPI, run: Run, login: str, live: bool,
 
 
 def _org_menu(cfg: Config, api: GitHubAPI, run: Run, login: str, live: bool,
-              parent: str | None = None, max_repos: int = 100) -> None:
+              parent: str | None = None, max_repos: int | None = None) -> None:
     org = run.entities[entity_id(EntityType.ORG, login)]
     members = _Pages(f"Public members of {login}",
                      lambda page: api.org_members_page(login, page))
@@ -1220,6 +1261,7 @@ def _print_user(run: Run, login: str) -> None:
         console.print("[dim]none public[/]")
     _print_email_commits(run, emails, repos)
     _print_gists(run, person)
+    _print_limits(run)
 
 
 REPOS_SHOWN = 25
@@ -1283,6 +1325,19 @@ def _print_gists(run: Run, person) -> None:
     elif not run.meta.get("gists_scanned"):
         console.print("[dim]Gists not scanned for secrets: TruffleHog and Gitleaks are not "
                       "installed (a secret scan from the menu installs them).[/]")
+
+
+def _print_limits(run: Run) -> None:
+    """What the depth's caps left out: the page is not exhaustive."""
+    notes = run.meta.get("limits") or []
+    if not notes:
+        return
+    depth = run.meta.get("depth")
+    _section("Not exhaustive" + (f" ({depth} depth)" if depth else ""))
+    for note in notes:
+        console.print(Text(f"• {note}", style="dim"))
+    if depth and depth != "deep":
+        console.print(Text("--depth deep, or Deep in the graph view, digs further", style="dim"))
 
 
 def _print_links(links: list[dict]) -> None:
@@ -1349,6 +1404,7 @@ def _print_org(run: Run, login: str) -> None:
         _scan_hint(run, repos)
     else:
         console.print("[dim]none public[/]")
+    _print_limits(run)
 
 
 def _print_repos(repos: list, limit: int | None = None) -> None:
@@ -1399,6 +1455,7 @@ def _print_repo(run: Run, name: str) -> None:
         console.print(repo.attrs["description"], style="dim", markup=False, highlight=False)
     _print_people(run)
     _print_secrets(run)
+    _print_limits(run)
 
 
 def utc(offset: str) -> str:

@@ -31,6 +31,10 @@ export interface Page {
     /** Why the secret scan did not run: "--no-secrets", "light clone"… */
     secrets_skipped?: string
     secret_tools?: string
+    /** How far the analysis dug. */
+    depth?: AnalysisDepth
+    /** What its caps left out: the page is not exhaustive. */
+    limits?: string[]
   }
 }
 
@@ -74,6 +78,8 @@ export interface SessionState {
   consensus: boolean
   /** Analyses can be started from this page. */
   analyze: boolean
+  /** The depth analyses use unless this page picks another (`--depth`, config). */
+  depth: AnalysisDepth | null
   /** The save this session was last written to or opened from, if any. */
   save: SaveStatus
 }
@@ -121,16 +127,20 @@ export async function startConsensus(target: string, mode: SearchDepth): Promise
   return data
 }
 
+/** How far an analysis digs: the lists read and lookups made (see depth.py). */
+export type AnalysisDepth = "fast" | "standard" | "deep"
+
 export async function startAnalysis(
   kind: Analysis["kind"],
   target: string,
   parent: string | null,
   grep: string | null = null,
+  depth: AnalysisDepth | null = null,
 ): Promise<Analysis> {
   const res = await fetch("/api/analyze", {
     method: "POST",
     headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
-    body: JSON.stringify({ kind, target, parent, grep }),
+    body: JSON.stringify({ kind, target, parent, grep, depth }),
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error ?? `GitInt answered ${res.status}`)
