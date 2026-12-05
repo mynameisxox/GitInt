@@ -9,6 +9,7 @@ import {
   ChevronRight,
   FileCode,
   GitCommitHorizontal,
+  Info,
   KeyRound,
   Layers,
   LoaderCircle,
@@ -52,8 +53,6 @@ export interface CardActions {
   /** Looks an email or username up; `mode` overrides the depth picked in Search tools. */
   consensus: (target: string, mode?: SearchDepth) => void
   consensusReady: boolean
-  /** Searches GitHub for every public commit an email authored. */
-  githubSearch: (target: string) => void
   /** Starts GitInt's analysis of an account or repo; its page hangs from `from`. */
   analyze: (target: Target, from: string | null) => void
   analyzeReady: boolean
@@ -217,9 +216,11 @@ function Heatmap({ activity }: { activity: Activity }) {
       : "their commits in the repos analyzed, in each commit's local time"
   return (
     <div className="border-t border-line px-3.5 py-2.5">
-      <div className="mb-1.5 flex items-center gap-1.5 text-caption font-medium tracking-wide text-fg-subtle uppercase" title={`Commits by weekday and hour: ${what}`}>
+      <div
+        className="mb-1.5 w-fit text-caption font-medium tracking-wide text-fg-subtle uppercase"
+        title={`Commits by weekday and hour: ${fmt(activity.commits)} of ${what}`}
+      >
         Activity
-        <span className="tabular text-fg-subtle/80">{fmt(activity.commits)}</span>
       </div>
       <div className="grid grid-cols-[auto_1fr] items-center gap-x-1.5" role="img" aria-label={`Commit hours: ${what}`}>
         {activity.grid.map((hours, d) => (
@@ -360,49 +361,11 @@ function ConsensusButton({ ident, actions }: { ident: Ident; actions: CardAction
   )
 }
 
-/**
- * GitHub's commit search on an email: the repos it committed to. Next to the
- * Consensus button, its mark alone, named on hover; alone (a noreply address),
- * with its name.
- */
-function GitHubSearchButton({ ident, actions, compact }: { ident: Ident; actions: CardActions; compact: boolean }) {
-  const failed = !ident.searching && ident.searchJob?.state === "failed"
-  const done = !ident.searching && !failed && (ident.search != null || ident.searchJob?.state === "done")
-  const label = ident.searching
-    ? `Searching GitHub for commits by ${ident.value}…`
-    : failed
-      ? `GitHub search failed: ${ident.searchJob?.error || "unknown error"}. Click to try again.`
-      : done
-        ? `Search GitHub again for commits by ${ident.value}: its repos are in the Repositories card`
-        : `Search GitHub for every public commit by ${ident.value}: the repos it was used in, and its account`
-  const icon = ident.searching ? (
-    <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin-slow" strokeWidth={2} />
-  ) : failed ? (
-    <RotateCw aria-hidden="true" className="size-3.5 text-danger" strokeWidth={2} />
-  ) : (
-    <GitHubMark className="size-3.5" />
-  )
-  return (
-    <button
-      type="button"
-      disabled={ident.searching}
-      onClick={() => actions.githubSearch(ident.value)}
-      aria-label={label}
-      title={label}
-      className={`press nodrag inline-flex h-6 shrink-0 items-center justify-center gap-1.5 rounded-md text-caption font-medium disabled:cursor-default ${
-        compact ? "w-6" : "px-2"
-      } ${done || failed || ident.searching ? "text-fg-subtle hover:bg-hover hover:text-fg" : "bg-ink/[0.08] text-fg hover:bg-ink/[0.14]"}`}
-    >
-      {icon}
-      {compact ? null : ident.searching ? "Searching…" : "GitHub"}
-    </button>
-  )
-}
-
 function IdentRow({ ident, actions }: { ident: Ident; actions: CardActions }) {
   const shown = ident.kind === "username" ? `@${ident.value}` : ident.value
   const found = ident.accounts.length
-  const status = ident.running ? null : found ? `${found} found` : ident.job?.state === "failed" ? "Consensus failed" : ident.ran || ident.job ? "nothing found" : null
+  const consensus = ident.running ? null : found ? `${found} found` : ident.job?.state === "failed" ? "Consensus failed" : ident.ran || ident.job ? "nothing found" : null
+  const status = [ident.former ? "former login" : null, consensus].filter(Boolean).join(" · ") || null
   return (
     <li className="relative py-1">
       <div className="flex items-center gap-2">
@@ -413,9 +376,15 @@ function IdentRow({ ident, actions }: { ident: Ident; actions: CardActions }) {
           >
             {shown}
           </div>
-          {status ? <div className={`truncate text-caption ${found ? "text-fg-muted" : "text-fg-subtle"}`}>{status}</div> : null}
+          {status ? (
+            <div
+              className={`truncate text-caption ${found ? "text-fg-muted" : "text-fg-subtle"}`}
+              title={ident.former ? `A login this account had before: its own noreply address still says @${ident.value}` : undefined}
+            >
+              {status}
+            </div>
+          ) : null}
         </div>
-        {ident.searchable ? <GitHubSearchButton ident={ident} actions={actions} compact={ident.pivotable} /> : null}
         {ident.pivotable ? <ConsensusButton ident={ident} actions={actions} /> : null}
       </div>
       {/* Where the link to this row's Consensus card starts: on the card's edge. */}
@@ -469,6 +438,7 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
         }
       />
       <Failed work={card.analysis} />
+      {card.sameKeyAs.length ? <SameKey others={card.sameKeyAs} actions={actions} /> : null}
       {card.bio ? <Blurb text={card.bio} /> : null}
       {roles.length || c ? (
         <div className="flex flex-wrap gap-1 px-3.5 pb-3">
@@ -509,6 +479,32 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
       ) : null}
       <Idents usernames={card.usernames} emails={card.emails} actions={actions} />
     </Shell>
+  )
+}
+
+/** Other GitHub accounts signing with one of its keys: most likely one person behind both. */
+function SameKey({ others, actions }: { others: PersonCard["sameKeyAs"]; actions: CardActions }) {
+  return (
+    <div className="mx-3.5 mb-3 flex gap-2 rounded-lg bg-danger-soft px-2.5 py-2 text-caption text-danger" role="note">
+      <KeyRound aria-hidden="true" className="mt-px size-3.5 shrink-0" strokeWidth={2} />
+      <div className="min-w-0">
+        {others.map((o) => (
+          <div key={o.label} className="flex flex-wrap items-baseline gap-x-1">
+            <span>Same signing key as</span>
+            <button
+              type="button"
+              onClick={() => actions.focus([`person:${o.label.toLowerCase()}`])}
+              className="nodrag font-semibold underline-offset-2 hover:underline"
+              title={`Show ${o.login ? `@${o.login}` : o.label}'s card`}
+            >
+              {o.login ? `@${o.login}` : o.label}
+            </button>
+            <span className="font-mono text-[0.68rem] opacity-80">{o.key}</span>
+          </div>
+        ))}
+        <div className="text-danger/80">Most likely the same person behind both accounts</div>
+      </div>
+    </div>
   )
 }
 
@@ -663,7 +659,7 @@ function List({ card, actions }: { card: ListCard; actions: CardActions }) {
       )}
       {card.items.length > limit ? <MoreButton open={open} hidden={card.items.length - limit} onClick={() => setOpen((v) => !v)} /> : null}
       {(card.sections ?? []).map((s) => (
-        <SearchSectionView key={s.key} section={s} alone={!card.items.length} from={card.from} actions={actions} />
+        <SearchSectionView key={s.key} section={s} from={card.from} actions={actions} />
       ))}
       {chosen ? <ItemBar item={chosen} from={card.from} actions={actions} /> : null}
     </Shell>
@@ -695,20 +691,18 @@ function GistRow({ item }: { item: ListItem }) {
 }
 
 /** What GitHub's commit search found for one of the owner's emails: the repos it committed to beyond their own. */
-function SearchSectionView({ section: s, alone, from, actions }: { section: SearchSection; alone: boolean; from: string; actions: CardActions }) {
+function SearchSectionView({ section: s, from, actions }: { section: SearchSection; from: string; actions: CardActions }) {
   const [open, setOpen] = useState(false)
   const limit = 6
   const repos = open ? s.repos : s.repos.slice(0, limit)
-  const summary =
-    s.state !== "done"
-      ? null
-      : [
-          s.repos.length ? `${fmt(s.repos.length)}${alone ? "" : " other"} repo${s.repos.length === 1 ? "" : "s"}` : s.own ? "No other repo" : "No commit found",
-          s.own ? `${s.own} of theirs above` : null,
-          s.note,
-        ]
-          .filter(Boolean)
-          .join(" · ")
+  const empty = !s.repos.length && !s.accounts.length
+  const info = [
+    "From GitHub's commit search on this address.",
+    s.own ? `${s.own} of their own repos above carry its commit count.` : null,
+    s.note ? `${s.note}.` : null,
+  ]
+    .filter(Boolean)
+    .join(" ")
   return (
     <div className="border-t border-line">
       <div className="px-3.5 pt-2.5 pb-1.5">
@@ -718,21 +712,16 @@ function SearchSectionView({ section: s, alone, from, actions }: { section: Sear
           <span className="nodrag min-w-0 cursor-text truncate font-mono text-[0.74rem] text-fg-muted select-text" title={s.email}>
             {s.email}
           </span>
+          <span
+            className="ml-auto grid size-5 shrink-0 place-items-center rounded-full text-fg-subtle hover:text-fg"
+            title={info}
+            aria-label={info}
+            role="img"
+          >
+            <Info aria-hidden="true" className="size-3.5" strokeWidth={2} />
+          </span>
         </div>
-        {s.state === "running" ? (
-          <div className="mt-0.5 flex items-center gap-1.5 text-caption text-fg-muted" role="status">
-            <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin-slow" />
-            Searching GitHub…
-          </div>
-        ) : s.state === "failed" ? (
-          <p className="mt-0.5 line-clamp-2 text-caption text-danger" title={s.error}>
-            Search failed{s.error ? `: ${s.error}` : ""}
-          </p>
-        ) : (
-          <div className="mt-0.5 text-caption text-pretty text-fg-subtle">
-            {summary}
-          </div>
-        )}
+        {empty ? <div className="mt-0.5 text-caption text-fg-subtle">{s.own ? "Only in their repos above" : "No commit found"}</div> : null}
       </div>
       {s.accounts.length ? (
         <ul className="px-2 pb-1">

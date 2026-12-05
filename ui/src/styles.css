@@ -437,6 +437,23 @@
 .react-flow__edge.cross:not(.hot) :is(.react-flow__edge-text, .react-flow__edge-textbg) {
   opacity: 0;
 }
+/* Two accounts signing with the same key: most likely one person. Red, always
+   labeled. */
+.react-flow__edge.cross.danger .react-flow__edge-path {
+  stroke-dasharray: none;
+  stroke-width: 2;
+  stroke: color-mix(in oklab, var(--color-danger) 70%, transparent);
+}
+.react-flow__edge.cross.danger.hot .react-flow__edge-path {
+  stroke: var(--color-danger);
+}
+.react-flow__edge.cross.danger :is(.react-flow__edge-text, .react-flow__edge-textbg) {
+  opacity: 1;
+}
+.react-flow__edge.cross.danger .react-flow__edge-text {
+  fill: var(--color-danger);
+  font-weight: 600;
+}
 /* A row's link to its Consensus card, in Consensus's orange. */
 .react-flow__edge.consensus .react-flow__edge-path {
   stroke: color-mix(in oklab, var(--color-orange) 45%, transparent);

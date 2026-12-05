@@ -8,6 +8,7 @@ are its copies.
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime
 
 from ..github.api import GitHubAPI
@@ -24,8 +25,7 @@ def search_email(api: GitHubAPI, email: str, pages: int = PAGES) -> dict:
     items: list[dict] = []
     total = 0
     for page in range(1, pages + 1):
-        r = api._get("/search/commits", q=f"author-email:{email}", sort="author-date",
-                     order="desc", per_page=100, page=page)
+        r = _get(api, email, page)
         if r.status_code in (403, 429):
             raise SearchError("GitHub's search limit is reached: try again in a minute")
         if r.status_code == 422:
@@ -39,6 +39,26 @@ def search_email(api: GitHubAPI, email: str, pages: int = PAGES) -> dict:
         if len(batch) < 100 or len(items) >= total:
             break
     return summarize(items, total)
+
+
+WAIT_MAX = 65  # seconds waited for the search limit to reset, once
+
+
+def _get(api: GitHubAPI, email: str, page: int):
+    """One page of the search; past the limit (30 a minute), wait for it to reset once."""
+    def get():
+        return api._get("/search/commits", q=f"author-email:{email}", sort="author-date",
+                        order="desc", per_page=100, page=page)
+    r = get()
+    if r.status_code in (403, 429):
+        try:
+            wait = int(r.headers.get("retry-after") or 0) or int(r.headers.get("x-ratelimit-reset") or 0) - time.time()
+        except ValueError:
+            wait = 0
+        if 0 < wait <= WAIT_MAX:
+            time.sleep(wait + 1)
+            r = get()
+    return r
 
 
 def summarize(items: list[dict], total: int) -> dict:

@@ -4,16 +4,22 @@ from ..github.api import GitHubAPI
 from .gists import collect_gists
 from ..github.social import gather, readme_emails
 from ..models import EntityType, Run, Source
+from ..pivot.github_search import SearchError, record_search, search_email
 from ..scan import activity
 from ..scan.emails import EMAIL_RE, classify, extract
 
 FOLLOW_LIMIT = 50
+SEARCHED_EMAILS = 4  # addresses searched on GitHub, theirs before noreply ones
+SEARCH_PAGES = 3  # 100 commits each
 
 
 def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
                  on_step=None, profile: dict | None = None,
-                 trufflehog: str | None = None, gitleaks: str | None = None) -> Run:
-    """`trufflehog` and `gitleaks`, when given, scan the account's gists for secrets."""
+                 trufflehog: str | None = None, gitleaks: str | None = None,
+                 emails: list[str] | None = None) -> Run:
+    """`trufflehog` and `gitleaks`, when given, scan the account's gists for
+    secrets. `emails`: addresses already tied to the account (its commits in a
+    repo analyzed), searched on GitHub with its own."""
     def step(msg: str) -> None:
         if on_step:
             on_step(msg)
@@ -55,6 +61,8 @@ def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
                 and info.noreply_id and info.noreply_id == profile.get("id")):
             person.attrs["former_logins"] = sorted(
                 {*(person.attrs.get("former_logins") or []), info.noreply_login})
+            run.link(person, run.upsert(EntityType.USERNAME, info.noreply_login, source=source),
+                     "former_login")
         email = run.upsert(EntityType.EMAIL, info.email,
                            attrs={"noreply": info.is_noreply, "bot": info.is_bot,
                                   "example": info.is_example, "pivotable": info.usable},
@@ -138,5 +146,28 @@ def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
     step("gists…")
     collect_gists(run, person, login, api, add_email, trufflehog, gitleaks, on_step=step)
 
+    for address in emails or []:
+        if EMAIL_RE.fullmatch(address):
+            add_email(address, Source(kind="commit", ref="session"))
+    search_emails(run, person, api, step)
+
     run.meta.setdefault("users", []).append(login)
     return run
+
+
+def search_emails(run: Run, person, api: GitHubAPI, step) -> None:
+    """GitHub's commit search on the account's addresses: the repos each was used
+    in, beyond the account's own. Its own addresses first, then noreply ones;
+    the search's limit (30 a minute) stops it early, noted in the run."""
+    ids = {e.dst for e in run.edges if e.src == person.id and e.rel == "email"}
+    found = [run.entities[i] for i in ids if i in run.entities]
+    found = [e for e in found if not (e.attrs.get("bot") or e.attrs.get("example"))]
+    found.sort(key=lambda e: (bool(e.attrs.get("noreply")), e.value))
+    limit = SEARCHED_EMAILS if api.token else 1
+    for i, email in enumerate(found[:limit], 1):
+        step(f"repos with commits by {email.value} ({i}/{min(limit, len(found))})…")
+        try:
+            record_search(run, email.value, search_email(api, email.value, pages=SEARCH_PAGES))
+        except SearchError as exc:
+            run.meta["github_search_error"] = str(exc)
+            break

@@ -1214,11 +1214,46 @@ def _print_user(run: Run, login: str) -> None:
         _scan_hint(run, repos)
     else:
         console.print("[dim]none public[/]")
+    _print_email_commits(run, emails, repos)
     _print_gists(run, person)
 
 
 REPOS_SHOWN = 25
 GISTS_SHOWN = 10
+SEARCHED_SHOWN = 10
+
+
+def _print_email_commits(run: Run, emails: list, repos: list) -> None:
+    """GitHub's commit search on their addresses: the repos beyond their own."""
+    owned = {r.value.lower() for r in repos}
+    for e in emails:
+        found = e.attrs.get("github_search")
+        if not isinstance(found, dict):
+            continue
+        rows = found.get("repos") or []
+        others = [r for r in rows if r["repo"].lower() not in owned]
+        own = len(rows) - len(others)
+        note = (f", latest {found.get('fetched', 0):,} of {found.get('total', 0):,} commits"
+                if found.get("total", 0) > found.get("fetched", 0) else "")
+        _section(f"Commits by {e.value} ({len(others)} other repo{'s' if len(others) != 1 else ''}{note})")
+        if own:
+            console.print(f"[dim]also in {own} of their repos[/]")
+        if not others:
+            if not own:
+                console.print("[dim]none found by GitHub's search[/]")
+            continue
+        table = Table(box=None, pad_edge=False, show_header=True, header_style="dim")
+        table.add_column("repo", no_wrap=True, overflow="ellipsis", max_width=50)
+        table.add_column("commits", justify="right", style="dim")
+        table.add_column("last", style="dim", no_wrap=True)
+        for r in others[:SEARCHED_SHOWN]:
+            name = _link(r["repo"], f"https://github.com/{r['repo']}")
+            if r.get("copies"):
+                name = Text.assemble(name, (f" +{len(r['copies'])} copies", "dim"))
+            table.add_row(name, f"{r['commits']:,}", (r.get("last") or "")[:10])
+        console.print(table)
+    if run.meta.get("github_search_error"):
+        console.print(f"[dim]GitHub search stopped: {run.meta['github_search_error']}[/]")
 
 
 def _print_gists(run: Run, person) -> None:
@@ -1397,6 +1432,8 @@ def _print_people(run: Run) -> None:
             keys = ", ".join(dict.fromkeys(m["key"] for m in merged))
             name.append(f" (+{len(merged)} identit{'y' if len(merged) == 1 else 'ies'}, "
                         f"same signing key {keys})", style="dim")
+        for other in p.attrs.get("same_key_as") or []:
+            name.append(f"\nsame signing key as {other['label']} ({other['key']})", style="bold red")
         table.add_row(
             name,
             ", ".join(emails_by_person.get(p.id, [])) or "—",

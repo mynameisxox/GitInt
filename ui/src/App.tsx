@@ -42,7 +42,6 @@ import {
   saveSession,
   startAnalysis,
   startConsensus,
-  startGitHubSearch,
   token,
   type Analysis,
   type Page,
@@ -141,7 +140,9 @@ function structureOf(view: View | null, arrangement: Arrangement): Structure {
   const known = new Set(s.ids)
   for (const c of view.cross)
     if (known.has(c.src) && known.has(c.dst))
-      s.edges.push({ id: `x:${c.src}->${c.dst}`, source: c.src, target: c.dst, type: "float", label: c.rel, className: "cross" })
+      s.edges.push({ id: `x:${c.src}->${c.dst}`, source: c.src, target: c.dst, type: "float", label: c.rel, className: c.tone ? `cross ${c.tone}` : "cross",
+        // Two accounts with one key: around the cards between them, never hidden behind.
+        ...(c.tone === "danger" ? { data: { around: true }, labelBgPadding: [6, 3] as [number, number], labelBgBorderRadius: 6, zIndex: 2 } : {}) })
   s.key = `${arrangement}:${shape.join(";")}`
   return s
 }
@@ -300,7 +301,7 @@ function Graph() {
   useEffect(() => {
     if (!state) return
     setPending((p) => {
-      const next = new Set([...p].filter((t) => (t.startsWith("github:") ? !state.searches?.[t.slice(7)] : !state.jobs[t])))
+      const next = new Set([...p].filter((t) => !state.jobs[t]))
       return next.size === p.size ? p : next
     })
     setAnalyzing((m) => {
@@ -337,21 +338,6 @@ function Graph() {
         setPending((p) => new Set(p).add(key))
         try {
           await startConsensus(target, mode)
-          refresh()
-        } catch (e) {
-          setPending((p) => {
-            const next = new Set(p)
-            next.delete(key)
-            return next
-          })
-          setToast(e instanceof Error ? e.message : String(e))
-        }
-      },
-      githubSearch: async (target) => {
-        const key = `github:${target.toLowerCase()}`
-        setPending((p) => new Set(p).add(key))
-        try {
-          await startGitHubSearch(target)
           refresh()
         } catch (e) {
           setPending((p) => {

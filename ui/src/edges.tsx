@@ -47,10 +47,29 @@ function fromRow(from: ReturnType<typeof box>, to: ReturnType<typeof box>, n: In
   return { x: right ? from.x + from.w : from.x, y: from.y + h.y + h.height / 2, side: right ? Position.Right : Position.Left }
 }
 
+/**
+ * Between two cards one above the other (two pages in one column): out of
+ * their right sides, around whatever sits between them, from their headers.
+ */
+function around(a: ReturnType<typeof box>, b: ReturnType<typeof box>) {
+  const ax = a.x + a.w
+  const bx = b.x + b.w
+  const ay = a.y + Math.min(28, a.h / 2)
+  const by = b.y + Math.min(28, b.h / 2)
+  const d = Math.min(220, 70 + Math.abs(by - ay) * 0.12)
+  const far = Math.max(ax, bx) + d
+  return {
+    path: `M ${ax},${ay} C ${far},${ay} ${far},${by} ${bx},${by}`,
+    labelX: (ax + bx) / 8 + (far * 3) / 4,
+    labelY: (ay + by) / 2,
+  }
+}
+
 export function FloatingEdge({
   source,
   target,
   sourceHandleId,
+  data,
   label,
   labelStyle,
   labelBgStyle,
@@ -63,6 +82,22 @@ export function FloatingEdge({
   if (!s || !t) return null
   const a = box(s)
   const b = box(t)
+  if ((data as { around?: boolean } | undefined)?.around && Math.abs(a.cx - b.cx) < (a.w + b.w) / 2) {
+    const r = around(a, b)
+    return (
+      <BaseEdge
+        path={r.path}
+        style={style}
+        label={label}
+        labelX={r.labelX}
+        labelY={r.labelY}
+        labelStyle={labelStyle}
+        labelBgStyle={labelBgStyle}
+        labelBgPadding={labelBgPadding}
+        labelBgBorderRadius={labelBgBorderRadius}
+      />
+    )
+  }
   // Toward an arc: toward the middle of its edge, not the middle of its box (off the arc).
   const aim = b.arc ? exit(b, a) : null
   const p = fromRow(a, b, s, sourceHandleId) ?? exit(a, aim ? { cx: aim.x, cy: aim.y } : b)

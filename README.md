@@ -46,7 +46,7 @@ gitint org some-org        # profile, public members and repos
 
 Any github.com link works too.
 
-Contributors are matched across their names and addresses: the same signing key (GPG or SSH, read from the commits themselves) makes one contributor out of several identities, and a renamed account is found again from the id in its old `<id>+<login>@users.noreply.github.com` address (the old login shows as *Formerly*). A user's page also lists the accounts they link to (GitHub's social accounts, their bio and profile README), their gists (cloned: their emails join the others, TruffleHog and Gitleaks scan them when installed), and when they commit, as a week of hours in their own local time.
+Contributors are matched across their names and addresses. The same signing key (GPG or SSH, read from the commits themselves) makes one contributor out of identities with no GitHub account behind them; two GitHub accounts signing with the same key stay two, linked in red: most likely one person behind both. A renamed account is found again from the id in its old `<id>+<login>@users.noreply.github.com` address, the old login listed with its usernames. A user's page also lists the repos their addresses committed to beyond their own (GitHub's commit search, run with the analysis), the accounts they link to (GitHub's social accounts, their bio and profile README), their gists (cloned: their emails join the others, TruffleHog and Gitleaks scan them when installed), and when they commit, as a week of hours in their own local time.
 
 Each run ends with a menu to pivot: analyze a contributor or the owner, a follower, a member or a repo, scan a user's repos for secrets, or look up emails and usernames with [Consensus](https://github.com/OSINT-Experts-Society/Consensus-OSINT), in **fast** (300 sites, ~20 s) or **deep** mode (~9,400 checks, ~6 min). `Ctrl+C` goes back one level, then quits. `gitint -h <command>` lists every option.
 
@@ -60,7 +60,7 @@ While GitInt runs, a local page shows everything explored as a graph and follows
 
 **Consensus** on an email or username: what it finds gets a card of its own.
 
-**GitHub** on an email (the GitHub mark next to its Consensus button): every public commit it authored, through GitHub's commit search. The repos it was used in join the owner's *Repositories* card, their own with the commit count, the others in a section of their own, copies of a repo folded into it.
+Analyzing an account also searches GitHub for the commits its addresses authored (theirs first, then noreply ones, including those its commits used in the repos already analyzed): its own repos in the *Repositories* card get the commit count, the others come in a section per address, copies of a repo folded into it.
 
 <img alt="A Consensus lookup on a username" src="docs/media/consensus.gif" width="820">
 

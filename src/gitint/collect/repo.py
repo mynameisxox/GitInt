@@ -67,7 +67,7 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
             "login": login, "names": set(), "emails": {}, "commits": 0,
             "first": date, "last": date, "timezones": {}, "account_id": None,
             "former": set(), "gone": False, "activity": activity.empty(),
-            "keys": Counter(), "merged": [], "same_key": set(),
+            "keys": Counter(), "merged": [], "same_key": {},
         })
         if login and not person["login"]:
             person["login"] = login
@@ -146,6 +146,10 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
                      "public": k.public or None, "on_profile": on_profile.get(k)}
                     for k, n in person["keys"].most_common()] or None,
                 "merged_identities": person["merged"] or None,
+                "same_key_as": [
+                    {"label": labels[o], "login": people[o]["login"], "key": short}
+                    for o, (kind, short) in sorted(person["same_key"].items())
+                    if kind == "accounts" and o in labels and o != key] or None,
             },
             source=Source(kind="commit", ref=ref.full),
         )
@@ -156,9 +160,14 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
                 attrs={"profile": f"https://github.com/{person['login']}"},
                 source=Source(kind="commit", ref=ref.full))
             run.link(person_entity, username_entity, "username")
-        for other in person["same_key"]:
+        for old in sorted(person["former"]):
+            run.link(person_entity, run.upsert(EntityType.USERNAME, old,
+                                               source=Source(kind="commit", ref=ref.full)),
+                     "former_login")
+        for other, (kind, _short) in sorted(person["same_key"].items()):
             if other in labels and other != key:
-                run.link(person_entity, run.upsert(EntityType.PERSON, labels[other]), "same_key")
+                run.link(person_entity, run.upsert(EntityType.PERSON, labels[other]),
+                         "same_key" if kind == "accounts" else "shares_key")
         for email, info in person["emails"].items():
             email_entity = run.upsert(
                 EntityType.EMAIL, email,
@@ -259,8 +268,11 @@ def _shared_identity(person: dict) -> bool:
 def _join_by_key(people: dict[str, dict]) -> dict[str, str]:
     """One contributor for the identities a signing key is shared by.
 
-    Kept apart, but linked (same_key): a shared identity (an agent or a bot)
-    and two different GitHub accounts. Returns merged key -> the key kept.
+    Kept apart, but linked: two different GitHub accounts ("accounts": most
+    likely one person behind both), a shared identity, an agent or a bot
+    ("shared": who used it), and an identity with no account whose key two
+    accounts use (which one it is, nothing says). Returns merged key -> the
+    key kept.
     """
     by_key: dict = {}
     for pkey, person in people.items():
@@ -273,17 +285,41 @@ def _join_by_key(people: dict[str, dict]) -> dict[str, str]:
             x = parent[x]
         return x
 
+    def link(a: str, b: str, kind: str, short: str) -> None:
+        for x, y in ((a, b), (b, a)):
+            if people[x]["same_key"].get(y, ("",))[0] != "accounts":
+                people[x]["same_key"][y] = (kind, short)
+
+    def login(x: str) -> str:
+        return (people[x]["login"] or "").lower()
+
     reason: dict[str, str] = {}
     for k, owners in by_key.items():
-        for a, b in zip(owners, owners[1:]):
+        shared = [o for o in owners if _shared_identity(people[o])]
+        rest = [o for o in owners if o not in shared]
+        for s in shared:
+            for o in owners:
+                if o != s:
+                    link(s, o, "shared", k.short)
+        accounts = [o for o in rest if login(o)]
+        if len({login(o) for o in accounts}) > 1:
+            for i, a in enumerate(accounts):
+                for b in accounts[i + 1:]:
+                    if login(a) != login(b):
+                        link(a, b, "accounts", k.short)
+            for o in rest:
+                if not login(o):
+                    for a in accounts:
+                        link(o, a, "shared", k.short)
+            continue
+        for a, b in zip(rest, rest[1:]):
             ra, rb = find(a), find(b)
             if ra == rb:
                 continue
             pa, pb = people[ra], people[rb]
             la, lb = (pa["login"] or "").lower(), (pb["login"] or "").lower()
-            if _shared_identity(people[a]) or _shared_identity(people[b]) or (la and lb and la != lb):
-                people[a]["same_key"].add(b)
-                people[b]["same_key"].add(a)
+            if la and lb and la != lb:  # joined through other keys to two accounts
+                link(ra, rb, "accounts", k.short)
                 continue
             # Kept: the one with a GitHub account, else the one with more commits.
             keep, drop = (ra, rb) if (bool(pa["login"]), pa["commits"]) >= (bool(pb["login"]), pb["commits"]) else (rb, ra)
@@ -303,7 +339,7 @@ def _join_by_key(people: dict[str, dict]) -> dict[str, str]:
         moved[drop] = keep
     # Links to a contributor that was merged away point to the one kept.
     for person in people.values():
-        person["same_key"] = {moved.get(o, o) for o in person["same_key"]}
+        person["same_key"] = {moved.get(o, o): v for o, v in person["same_key"].items()}
     return moved
 
 
