@@ -37,6 +37,7 @@ def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int | None = N
             "social": bg.submit(api.social_accounts, login),
             "gpg": bg.submit(api.gpg_text, login),
             "ssh": bg.submit(api.ssh_keys, login),
+            "signing": bg.submit(api.signing_keys, login),
             "orgs": bg.submit(api.user_orgs, login),
             "dates": bg.submit(api.commit_dates, login, pages=depth.activity_pages),
             "followers": bg.submit(api.user_follows, login, "followers",
@@ -115,7 +116,14 @@ def _analyze_user(run: Run, login: str, api: GitHubAPI, profile: dict, later: di
                          source=Source(kind="gpg_key", ref=login))
         run.link(person, key, "gpg_key")
 
-    for line in later["ssh"]():
+    # The keys its profile lists, compared with the signatures of the repos in
+    # the session (keys.py): signing keys, and authentication ones, often the same.
+    signing_gpg, signing_ssh = later["signing"]()
+    ssh_lines = later["ssh"]()
+    person.attrs["profile_keys"] = {
+        "gpg": sorted(signing_gpg), "ssh": [k[1] for k in signing_ssh if len(k) > 1],
+        "ssh_auth": [line.split()[1] for line in ssh_lines if len(line.split()) > 1]}
+    for line in ssh_lines:
         parts = line.split()
         key = run.upsert(EntityType.SSH_KEY, parts[1] if len(parts) > 1 else line,
                          attrs={"login": login, "type": parts[0] if parts else "", "key": line},

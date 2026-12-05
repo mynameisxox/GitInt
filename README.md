@@ -52,6 +52,7 @@ Any github.com link works too.
 - **Their GitHub accounts**, asked of GitHub for each address, the busiest first.
 - **Signing keys** (GPG and SSH) read straight from the commits: the names and addresses one person signs with become a single contributor.
 - **Two GitHub accounts, one key**: flagged in red on both cards and linked in red, most likely the same person behind both.
+- **Keys across the session**: the same key signing in two repos you analyzed links the two identities; a key listed on an account you analyzed (signing or SSH key) marks whoever signs with it, *Signs with @login's profile key*.
 - **Renamed accounts** found again under their current login, their old login kept as a username to pivot on. Deleted accounts are marked.
 - **Leaked secrets** anywhere in the history, with TruffleHog and Gitleaks: grouped by key, each linked to the exact line on GitHub. `--verify` checks whether they still work.
 - **Your own regex** over the whole history with `--grep`.

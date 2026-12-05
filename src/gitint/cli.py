@@ -1261,6 +1261,7 @@ def _print_user(run: Run, login: str) -> None:
         console.print("[dim]none public[/]")
     _print_email_commits(run, emails, repos)
     _print_gists(run, person)
+    _print_session_keys(run)
     _print_limits(run)
 
 
@@ -1327,6 +1328,24 @@ def _print_gists(run: Run, person) -> None:
     elif not run.meta.get("gists_scanned"):
         console.print("[dim]Gists not scanned for secrets: TruffleHog and Gitleaks are not "
                       "installed (a secret scan from the menu installs them).[/]")
+
+
+def _print_session_keys(run: Run) -> None:
+    """This page's people signing with a key seen elsewhere in the session: in
+    another repo, or listed on an account analyzed."""
+    from . import keys
+
+    found = keys.links_of(list(SESSION.pages), run)
+    if not found:
+        return
+    _section("Same signing key elsewhere in this session")
+    for this, other, kind in found:
+        where = (f"listed on @{other.login}'s profile" if other.where == "profile"
+                 else f"in {other.where}")
+        who = f"@{other.login}" if other.login else other.label
+        line = Text(f"{this.label} ({this.short}): {who}, {where}",
+                    style="bold red" if kind == "accounts" else "")
+        console.print(line)
 
 
 def _print_limits(run: Run) -> None:
@@ -1456,6 +1475,7 @@ def _print_repo(run: Run, name: str) -> None:
     if repo and repo.attrs.get("description"):
         console.print(repo.attrs["description"], style="dim", markup=False, highlight=False)
     _print_people(run)
+    _print_session_keys(run)
     _print_secrets(run)
     _print_limits(run)
 
