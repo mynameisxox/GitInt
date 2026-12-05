@@ -146,6 +146,7 @@ class Session:
                 out.append({"repo": page.name, "person": p.id,
                             "commits": p.attrs.get("commit_count"),
                             "timezones": p.attrs.get("timezones") or {},
+                            "activity": p.attrs.get("repo_activity"),
                             "roles": p.attrs.get("roles") or [],
                             "first_commit": p.attrs.get("first_commit"),
                             "last_commit": p.attrs.get("last_commit")})

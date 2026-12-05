@@ -80,6 +80,13 @@ export interface ProfileLink {
   from: string[]
 }
 
+export interface Activity {
+  grid: number[][]
+  commits: number
+  /** "account": its latest public commits anywhere; "repos": its commits in the repos analyzed. */
+  from: "account" | "repos"
+}
+
 export interface ContributionInfo {
   repo: string
   commits: number
@@ -104,6 +111,8 @@ export interface PersonCard {
   former: string[]
   /** GitHub no longer has the account its noreply address points to. */
   gone: boolean
+  /** When it commits: weekday (Monday first) by hour, in its local time. */
+  activity: Activity | null
   contributions: ContributionInfo[]
   facts: [string, string][]
   links: ProfileLink[]
@@ -444,6 +453,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     if (former.length) facts.push(["Formerly", former.map((f) => `@${f}`).join(", ")])
     if (gone) facts.push(["Account", "deleted from GitHub"])
     const { usernames, emails } = idents(e.id)
+    const activity = activityOf(a.activity, "account") ?? activityOf(sumGrids((contributions.get(e.id) ?? []).map((c) => c.activity)), "repos")
     return {
       kind: "person",
       id: e.id,
@@ -457,6 +467,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       bot: !login && emails.length > 0 && emails.every((m) => !m.pivotable),
       former,
       gone,
+      activity,
       contributions: contribs,
       facts,
       links: linksOf(a.links),
@@ -716,6 +727,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         for (const id of shown) {
           nodes.set(id, { id, children: [] })
           parents.set(id, frameId)
+          // A grid keeps its cards short: the hours show once one is out of it.
+          const c = cards.get(id)
+          if (c?.kind === "person" && c.activity?.from === "repos") c.activity = null
         }
       }
       secretsCard(main, node)
@@ -800,6 +814,22 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
   return { cards, roots, cross }
 }
 
+function isGrid(g: unknown): g is number[][] {
+  return Array.isArray(g) && g.length === 7 && g.every((row) => Array.isArray(row) && row.length === 24)
+}
+
+function sumGrids(grids: unknown[]): number[][] | null {
+  const valid = grids.filter(isGrid)
+  if (!valid.length) return null
+  return valid.reduce((sum, g) => sum.map((row, d) => row.map((n, h) => n + (Number(g[d][h]) || 0))), Array.from({ length: 7 }, () => new Array(24).fill(0)))
+}
+
+function activityOf(grid: unknown, from: Activity["from"]): Activity | null {
+  if (!isGrid(grid)) return null
+  const commits = grid.reduce((n, row) => n + row.reduce((m, x) => m + (Number(x) || 0), 0), 0)
+  return commits ? { grid, commits, from } : null
+}
+
 /** An own repo a searched email committed to: how many commits, on hover by which address. */
 function commitTag(c: { n: number; emails: string[] } | undefined): ListItem["commits"] {
   if (!c) return null
@@ -828,6 +858,7 @@ function pendingAccount(id: string, login: string, analysis: Work | null): Perso
     bot: false,
     former: [],
     gone: false,
+    activity: null,
     contributions: [],
     facts: [],
     links: [],

@@ -9,6 +9,7 @@ from ..github.clone import CloneResult, iter_commits
 from ..github.links import blob_url, diff_url
 from ..models import EntityType, Run, Source
 from ..scan.secrets import fingerprint
+from ..scan import activity
 from ..scan.emails import EMAIL_RE, classify
 
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -63,7 +64,7 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
         person = people.setdefault(key, {
             "login": login, "names": set(), "emails": {}, "commits": 0,
             "first": date, "last": date, "timezones": {}, "account_id": None,
-            "former": set(), "gone": False,
+            "former": set(), "gone": False, "activity": activity.empty(),
         })
         if login and not person["login"]:
             person["login"] = login
@@ -80,6 +81,8 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
             tz = _tz_offset(date)
             if tz:
                 person["timezones"][tz] = person["timezones"].get(tz, 0) + 1
+            if origin != "trailer":  # a co-author's hour is the author's
+                activity.add(person["activity"], date)
         return key
 
     root = _root_commit(clone.path)
@@ -122,6 +125,7 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
                 "account_id": person["account_id"],
                 "former_logins": sorted(person["former"]) or None,
                 "account_gone": person["gone"] or None,
+                "repo_activity": person["activity"] if activity.total(person["activity"]) else None,
             },
             source=Source(kind="commit", ref=ref.full),
         )
@@ -214,6 +218,9 @@ def _merge(into: dict, other: dict) -> None:
         into["timezones"][tz] = into["timezones"].get(tz, 0) + n
     into["account_id"] = into["account_id"] or other["account_id"]
     into["former"] |= other["former"]
+    for day, hours in enumerate(other["activity"]):
+        for hour, n in enumerate(hours):
+            into["activity"][day][hour] += n
 
 
 def _root_commit(repo_path: Path) -> str | None:

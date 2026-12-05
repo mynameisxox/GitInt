@@ -24,6 +24,7 @@ import {
 } from "lucide-react"
 import type {
   Account,
+  Activity,
   Card,
   ConsensusCard,
   FrameCard,
@@ -197,6 +198,52 @@ function Facts({ facts }: { facts: [string, string][] }) {
         </div>
       ))}
     </dl>
+  )
+}
+
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+const LEVELS = ["bg-ink/[0.05]", "bg-fg/[0.18]", "bg-fg/[0.36]", "bg-fg/[0.56]", "bg-fg/[0.76]", "bg-fg/[0.95]"]
+
+/** When it commits: a week of hours, darker for more commits, in its own local time. */
+function Heatmap({ activity }: { activity: Activity }) {
+  const max = Math.max(1, ...activity.grid.flat())
+  // Square root: a few busy hours don't wash the rest out.
+  const level = (n: number) => (n ? 1 + Math.min(4, Math.floor(Math.sqrt(n / max) * 4.999)) : 0)
+  const what =
+    activity.from === "account"
+      ? "their latest public commits, in each commit's local time"
+      : "their commits in the repos analyzed, in each commit's local time"
+  return (
+    <div className="border-t border-line px-3.5 py-2.5">
+      <div className="mb-1.5 flex items-center gap-1.5 text-caption font-medium tracking-wide text-fg-subtle uppercase" title={`Commits by weekday and hour: ${what}`}>
+        Activity
+        <span className="tabular text-fg-subtle/80">{fmt(activity.commits)}</span>
+      </div>
+      <div className="grid grid-cols-[auto_1fr] items-center gap-x-1.5" role="img" aria-label={`Commit hours: ${what}`}>
+        {activity.grid.map((hours, d) => (
+          <div key={d} className="contents">
+            <span className="text-[0.6rem] leading-none text-fg-subtle" aria-hidden="true">
+              {DAYS[d][0]}
+            </span>
+            <div className="grid grid-cols-24 gap-[1.5px] py-[0.75px]">
+              {hours.map((n, h) => (
+                <span
+                  key={h}
+                  title={`${DAYS[d]} ${String(h).padStart(2, "0")}:00 · ${n} commit${n === 1 ? "" : "s"}`}
+                  className={`aspect-square rounded-[2px] ${LEVELS[level(n)]}`}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+        <span />
+        <div className="mt-1 grid grid-cols-4 text-[0.6rem] leading-none text-fg-subtle tabular" aria-hidden="true">
+          {[0, 6, 12, 18].map((h) => (
+            <span key={h}>{String(h).padStart(2, "0")}h</span>
+          ))}
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -438,6 +485,7 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
         </div>
       ) : null}
       <Facts facts={card.facts} />
+      {card.activity ? <Heatmap activity={card.activity} /> : null}
       <Links links={card.links} />
       {card.orgs.length ? (
         <Section label="Organizations" count={card.orgs.length}>

@@ -28,7 +28,7 @@ from ..tools import external
 
 STATIC = Path(__file__).parent / "static"
 PORTS = range(7878, 7888)
-_DROPPED_ATTRS = {"armored"}  # full GPG key blocks: large, and not shown
+_DROPPED_ATTRS = {"armored", "repo_activity"}  # GPG key blocks (large, not shown); per repo, in contributions
 _MAX_BODY = 4096
 _MAX_LAYOUT = 4 * 1024 * 1024  # the graph view's layout: every card moved, every zone
 _CSP = ("default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; "

@@ -3,6 +3,7 @@ from __future__ import annotations
 from ..github.api import GitHubAPI
 from ..github.social import gather, readme_emails
 from ..models import EntityType, Run, Source
+from ..scan import activity
 from ..scan.emails import EMAIL_RE, classify, extract
 
 FOLLOW_LIMIT = 50
@@ -89,6 +90,13 @@ def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
                                     attrs={"url": f"https://github.com/{org['login']}"},
                                     source=Source(kind="api", ref=f"users/{login}/orgs"))
             run.link(person, org_entity, "member_of")
+
+    step("commit hours…")
+    grid = activity.empty()
+    for date in api.commit_dates(login):
+        activity.add(grid, date)
+    if activity.total(grid):
+        person.attrs["activity"] = grid
 
     step("followers…")
     for kind, rel in (("followers", "followed_by"), ("following", "follows")):

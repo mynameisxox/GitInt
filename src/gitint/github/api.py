@@ -118,6 +118,26 @@ class GitHubAPI:
             return None
         return (r.json() or {}).get("login") or None
 
+    def commit_dates(self, login: str, pages: int = 3) -> list[str]:
+        """Author dates of the account's latest public commits, from the commit
+        search: unlike the commits API, it keeps each date's UTC offset."""
+        dates: list[str] = []
+        seen: set[str] = set()  # the same commit in each copy of a repo: counted once
+        for page in range(1, pages + 1):
+            r = self._get("/search/commits", q=f"author:{login}", sort="author-date",
+                          order="desc", per_page=100, page=page)
+            if r.status_code != 200:
+                break
+            items = r.json().get("items") or []
+            for i in items:
+                date = ((i.get("commit") or {}).get("author") or {}).get("date")
+                if date and i.get("sha") not in seen:
+                    seen.add(i.get("sha"))
+                    dates.append(date)
+            if len(items) < 100:
+                break
+        return dates
+
     def social_accounts(self, login: str) -> list[dict]:
         """The other accounts a user or organization lists on its GitHub profile."""
         data = self._get(f"/users/{login}/social_accounts").json()

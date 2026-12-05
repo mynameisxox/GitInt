@@ -57,6 +57,8 @@ export interface Contribution {
   timezones: Record<string, number>
   roles: string[]
   first_commit: string | null
+  /** Commits by weekday (Monday first) and hour, in the author's local time. */
+  activity?: number[][] | null
   last_commit: string | null
 }
 
