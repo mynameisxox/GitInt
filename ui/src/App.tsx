@@ -42,6 +42,7 @@ import {
   saveSession,
   startAnalysis,
   startConsensus,
+  startGitHubSearch,
   token,
   type Analysis,
   type Page,
@@ -314,7 +315,7 @@ function Graph() {
   useEffect(() => {
     if (!state) return
     setPending((p) => {
-      const next = new Set([...p].filter((t) => !state.jobs[t]))
+      const next = new Set([...p].filter((t) => (t.startsWith("github:") ? !state.searches?.[t.slice(7)] : !state.jobs[t])))
       return next.size === p.size ? p : next
     })
     setAnalyzing((m) => {
@@ -361,6 +362,24 @@ function Graph() {
           setToast(e instanceof Error ? e.message : String(e))
         }
       },
+      githubSearch: async (targets) => {
+        const keys = targets.map((t) => `github:${t.toLowerCase()}`)
+        setPending((p) => new Set([...p, ...keys]))
+        for (const target of targets) {
+          try {
+            await startGitHubSearch(target, analysisDepth)
+          } catch (e) {
+            setPending((p) => {
+              const next = new Set(p)
+              next.delete(`github:${target.toLowerCase()}`)
+              return next
+            })
+            setToast(e instanceof Error ? e.message : String(e))
+            break
+          }
+        }
+        refresh()
+      },
       analyzeReady: state?.analyze ?? false,
       analyze: async (target, from) => {
         const key = `${target.kind}:${target.value.toLowerCase()}`
@@ -389,7 +408,7 @@ function Graph() {
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state?.consensus, state?.analyze, refresh, pages, depth, activeGrep],
+    [state?.consensus, state?.analyze, refresh, pages, depth, activeGrep, analysisDepth],
   )
 
   // ---- nodes: render first, measure, then lay out and animate ----

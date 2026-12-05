@@ -23,19 +23,21 @@ def _size(g: dict) -> int:
     return sum((f or {}).get("size") or 0 for f in (g.get("files") or {}).values())
 
 
-def _fetch(work: Path, gid: str, trufflehog: str | None, gitleaks: str | None):
-    """Clone a gist, read its log and run the scanners on it, without touching
-    the Run: (cloned, log, scanner outputs)."""
+def _fetch(work: Path, gid: str, api: GitHubAPI, trufflehog: str | None, gitleaks: str | None):
+    """Clone a gist, read its log and who made its revisions, and run the
+    scanners on it, without touching the Run: (cloned, log, history, scanner
+    outputs)."""
+    history = api.gist_history(gid) if api.spare() else None
     dest = work / f"{gid}.git"
     proc = subprocess.run(["git", "clone", "--bare", "--quiet",
                            f"https://gist.github.com/{gid}.git", str(dest)],
                           capture_output=True, text=True, errors="replace", timeout=120)
     if proc.returncode != 0:
-        return False, "", (None, None)
+        return False, "", history, (None, None)
     log = subprocess.run(["git", "-C", str(dest), "log", "--all", "--format=%H%x1f%an%x1f%ae"],
                          capture_output=True, text=True, errors="replace")
     outputs = tool_outputs(dest, trufflehog, gitleaks) if trufflehog or gitleaks else (None, None)
-    return True, log.stdout, outputs
+    return True, log.stdout, history, outputs
 
 
 def collect_gists(run: Run, person: Entity, login: str, api: GitHubAPI, add_email,
@@ -52,7 +54,7 @@ def collect_gists(run: Run, person: Entity, login: str, api: GitHubAPI, add_emai
     # recorded below in the gists' order.
     to_clone = [g["id"] for i, g in enumerate(gists)
                 if g.get("id") and i < cloned and _size(g) <= MAX_KB * 1024]
-    fetched = ordered(lambda gid: _fetch(work, gid, trufflehog, gitleaks), to_clone, WORKERS)
+    fetched = ordered(lambda gid: _fetch(work, gid, api, trufflehog, gitleaks), to_clone, WORKERS)
     try:
         for i, g in enumerate(gists):
             gid = g.get("id")
@@ -76,7 +78,10 @@ def collect_gists(run: Run, person: Entity, login: str, api: GitHubAPI, add_emai
                 continue
             if on_step:
                 on_step(f"gist {i + 1}/{min(len(gists), cloned)}…")
-            ok, log, outputs = next(fetched)
+            ok, log, history, outputs = next(fetched)
+            fork_of, authors = history or (None, {})
+            if fork_of:
+                gist.attrs["fork_of"] = fork_of
             if not ok:
                 continue
             gist.attrs["cloned"] = True
@@ -87,6 +92,11 @@ def collect_gists(run: Run, person: Entity, login: str, api: GitHubAPI, add_emai
                     continue
                 commits += 1
                 sha, _, address = parts
+                # A fork keeps the revisions of the gist it was forked from:
+                # their addresses are those of their authors, not the owner's.
+                by = authors.get(sha)
+                if (by.lower() != login.lower()) if by is not None else bool(fork_of):
+                    continue
                 if EMAIL_RE.fullmatch(address):
                     add_email(address, Source(kind="gist", ref=gid, detail=sha))
             gist.attrs["revisions"] = commits

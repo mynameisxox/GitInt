@@ -222,6 +222,18 @@ class GitHubAPI:
             page += 1
         return out[:limit]
 
+    def gist_history(self, gid: str) -> tuple[str | None, dict[str, str]] | None:
+        """Who made a gist's revisions: (the account it was forked from, or
+        None; revision sha -> login). None if GitHub didn't answer."""
+        r = self._get(f"/gists/{gid}")
+        if r.status_code != 200:
+            return None
+        data = r.json() or {}
+        fork_of = ((data.get("fork_of") or {}).get("owner") or {}).get("login")
+        authors = {h["version"]: (h.get("user") or {}).get("login") or ""
+                   for h in data.get("history") or [] if isinstance(h, dict) and h.get("version")}
+        return fork_of, authors
+
     def commit_dates(self, login: str, pages: int = 3) -> list[str]:
         """Author dates of the account's latest public commits, from the commit
         search: unlike the commits API, it keeps each date's UTC offset."""

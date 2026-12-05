@@ -64,6 +64,9 @@ class Session:
     busy: str | None = None
     pivots: Run = field(default_factory=lambda: Run(target="consensus", kind="consensus"))
     jobs: dict[str, Job] = field(default_factory=dict)
+    # GitHub's commit search on an email the analysis of its account left out,
+    # by lowercased address. Results go in `pivots`, with Consensus's.
+    searches: dict[str, Job] = field(default_factory=dict)
     analyses: dict[str, Analysis] = field(default_factory=dict)
     config: "Config | None" = None
     # The graph view's layout (cards moved by hand, zones), kept here so a reload
@@ -197,6 +200,59 @@ class Session:
             job.state, job.error = "failed", str(exc)
         finally:
             shutil.rmtree(out_dir, ignore_errors=True)
+
+    # ---- GitHub's commit search on an email, from the web view ----
+
+    def search_targets(self) -> dict[str, str]:
+        """Lowercased address -> address, for the emails of the accounts opened as
+        pages (where the search's results are shown), bot and example ones aside."""
+        targets = {}
+        for page in list(self.pages):
+            if page.kind not in ("user", "org"):
+                continue
+            run, owner = page.run, page_entity_id(page)
+            for edge in list(run.edges):
+                e = run.entities.get(edge.dst)
+                if (edge.src == owner and edge.rel == "email" and e is not None
+                        and not (e.attrs.get("bot") or e.attrs.get("example"))):
+                    targets[e.value.lower()] = e.value
+        return targets
+
+    def start_github_search(self, target: str, depth: str | None = None) -> Job:
+        """Search GitHub for the commits `target` authored, in the background, as
+        deep as `depth` says; raises LookupError or RuntimeError."""
+        if self.config is None:
+            raise RuntimeError("GitHub searches are not available in this run")
+        value = self.search_targets().get(target.strip().lower())
+        if value is None:
+            raise LookupError("not an email of an account opened in this session")
+        depth = depth or self.config.depth
+        if depth not in depths.DEPTHS:
+            raise LookupError("depth: fast, standard or deep")
+        key = value.lower()
+        with self.lock:
+            job = self.searches.get(key)
+            if job and job.state == "running":
+                return job
+            job = self.searches[key] = Job(value, deep=depth == "deep")
+        threading.Thread(target=self._github_search, args=(job, depth), daemon=True).start()
+        return job
+
+    def _github_search(self, job: Job, depth: str) -> None:
+        from .github import GitHubAPI
+        from .pivot.github_search import record_search, search_email
+
+        try:
+            # Searches wait for GitHub's limit (30 a minute) in the API client.
+            with GitHubAPI(self.config.github_token) as api:
+                pages = depths.for_api(depths.get(depth), api).search_pages
+                found = search_email(api, job.target, pages=pages)
+            with self.lock:
+                record_search(self.pivots, job.target, found)
+                job.found = len(found["repos"])
+                job.state = "done"
+        except Exception as exc:  # the thread must always end the job
+            job.state, job.error = "failed", str(exc) or exc.__class__.__name__
 
     # ---- analyses from the web view ----
 

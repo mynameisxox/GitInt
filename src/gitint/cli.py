@@ -1316,6 +1316,8 @@ def _print_gists(run: Run, person) -> None:
     for g in gists[:GISTS_SHOWN]:
         files = g.attrs.get("files") or []
         label = g.attrs.get("description") or (files[0] if files else g.value)
+        if g.attrs.get("fork_of"):
+            label = f"{label} (fork of {g.attrs['fork_of']})"
         table.add_row(_link(label, g.attrs.get("url")), ", ".join(files),
                       (g.attrs.get("updated_at") or "")[:10])
     console.print(table)

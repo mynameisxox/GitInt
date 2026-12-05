@@ -5,8 +5,8 @@ browser can send requests to localhost. So it binds to 127.0.0.1 only, checks
 the Host header (DNS rebinding), and the API needs the per-launch token, which
 only travels in the URL fragment GitInt prints (never sent to the server by the
 browser, never in logs). Consensus only runs on emails and usernames already in
-the session, with a fixed argv; analyses only on accounts and repos already
-in it.
+the session, with a fixed argv; GitHub's commit search only on the emails of
+its accounts; analyses only on accounts and repos already in it.
 """
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ def state(session: Session) -> dict:
                 for e in graph.entities.values() if e.type is not EntityType.GPG_KEY]
     with session.lock:
         jobs = {k: asdict(j) for k, j in session.jobs.items()}
+        searches = {k: asdict(j) for k, j in session.searches.items()}
         analyses = {k: asdict(a) for k, a in session.analyses.items()}
     return {
         "pages": [{"kind": p.kind, "name": p.name, "parent": p.parent,
@@ -55,6 +56,7 @@ def state(session: Session) -> dict:
         "edges": [{"src": e.src, "dst": e.dst, "rel": e.rel} for e in graph.edges],
         "contributions": session.contributions(),
         "jobs": jobs,
+        "searches": searches,
         "analyses": analyses,
         "analyze": session.config is not None,
         "depth": session.config.depth if session.config else None,
@@ -133,7 +135,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.FORBIDDEN, b"bad host", "text/plain")
         if not self._token_ok():
             return self._json(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
-        if self.path not in ("/api/consensus", "/api/analyze", "/api/grep",
+        if self.path not in ("/api/consensus", "/api/github-search", "/api/analyze", "/api/grep",
                              "/api/layout", "/api/save"):
             return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         limit = _MAX_LAYOUT if self.path == "/api/layout" else _MAX_BODY
@@ -166,6 +168,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/api/consensus":
                 job = session.start_consensus(target, deep)
+            elif self.path == "/api/github-search":
+                job = session.start_github_search(target, depth)
             else:
                 job = session.start_analysis(kind, target, parent, grep, depth)
         except LookupError as exc:

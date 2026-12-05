@@ -72,6 +72,8 @@ export interface SessionState {
   edges: GraphEdge[]
   contributions: Contribution[]
   jobs: Record<string, Job>
+  /** GitHub commit searches started from this page, by lowercased address. */
+  searches?: Record<string, Job>
   /** Analyses started from this page, by "account:login" or "repo:owner/name". */
   analyses: Record<string, Analysis>
   busy: string | null
@@ -121,6 +123,18 @@ export async function startConsensus(target: string, mode: SearchDepth): Promise
     method: "POST",
     headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
     body: JSON.stringify({ target, mode }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error ?? `GitInt answered ${res.status}`)
+  return data
+}
+
+/** Searches GitHub for the commits `target` (an email of an analyzed account) authored. */
+export async function startGitHubSearch(target: string, depth: AnalysisDepth): Promise<Job> {
+  const res = await fetch("/api/github-search", {
+    method: "POST",
+    headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify({ target, depth }),
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error ?? `GitInt answered ${res.status}`)

@@ -61,7 +61,7 @@ Any github.com link works too.
 - **Emails from everywhere**: public profile, GPG keys, commits in their repos, profile README and gists.
 - **Every repo their emails committed to**: GitHub's commit search on each address finds where it was used beyond their own repos, copies of a project folded together.
 - **Their other accounts**: X, LinkedIn, Bluesky, Mastodon, YouTube, Reddit, Hack The Box, Keybase and more, declared on GitHub or linked from their bio and profile README.
-- **Gists** listed and cloned: their commit emails join the others, and they are scanned for secrets.
+- **Gists** listed and cloned: their commit emails join the others, and they are scanned for secrets. A forked gist says whose it was; its revisions by that account don't give the owner their addresses.
 - **When they commit**: a heatmap of weekdays and hours in their own local time, to read their timezone and habits.
 - **Former logins**, recovered from their old noreply addresses.
 - **Profile and network**: SSH and GPG keys, organizations, followers and following, repos.
@@ -110,6 +110,7 @@ While GitInt runs, a local page draws everything you explore and follows you fro
 <img alt="Analyzing a repo from a user's list" src="docs/media/analyze.gif" width="820">
 
 - **Consensus** on an email or username: what it finds gets a card of its own.
+- **Commits** of an email the analysis didn't search (it searches the first few, by [depth](#depth)): the GitHub button on its row, or *Search the commits of the N not searched* under the emails. The repos found join the account's *Repositories* card.
 
 <img alt="A Consensus lookup on a username" src="docs/media/consensus.gif" width="820">
 

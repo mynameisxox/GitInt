@@ -49,6 +49,12 @@ export interface Ident {
   deep: boolean
   /** What GitHub's commit search found for it, when its account was analyzed. */
   search: GitHubSearch | null
+  /** An email of an analyzed account its analysis didn't search GitHub for:
+   * a search can be started from its row. */
+  searchable: boolean
+  searchJob: Job | null
+  /** GitHub's commit search on it is running (or was just asked for). */
+  searching: boolean
   /** A login the account had before (from its own noreply address). */
   former: boolean
 }
@@ -353,6 +359,8 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const running = job?.state === "running" || (!job && opts.pending.has(e.value.toLowerCase()))
     const deep = e.sources.some((s) => s.kind === "pivot" && s.ref === "consensus" && s.detail === "deep") || (job?.deep === true && job.state === "done")
     const search = isEmail ? searchOf(a.github_search) : null
+    const searchJob = isEmail ? (state.searches?.[e.value.toLowerCase()] ?? null) : null
+    const searching = searchJob?.state === "running" || (!searchJob && opts.pending.has(`github:${e.value.toLowerCase()}`))
     return {
       id: e.id,
       kind: isEmail ? "email" : "username",
@@ -367,6 +375,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       active: running || ran || Boolean(job) || accounts.length > 0,
       deep,
       search,
+      searchable: false,
+      searchJob,
+      searching,
       former: false,
     }
   }
@@ -420,6 +431,8 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     ],
     emails: linked(owner, "email")
       .map(ident)
+      // Only on an analyzed account's card: its Repositories card shows the results.
+      .map((i) => ({ ...i, searchable: pageIds.has(owner) && !i.search && i.flag !== "bot" && i.flag !== "example" }))
       .sort((a, b) => Number(b.pivotable) - Number(a.pivotable) || a.value.localeCompare(b.value)),
   })
 
@@ -705,8 +718,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
           label: String(x.attrs.description || files[0] || x.value),
           url: x.attrs.url ?? null,
           avatar: null,
-          detail: [x.attrs.description ? files.join(", ") : files.slice(1).join(", "), x.attrs.languages?.join(", ")].filter(Boolean).join(" · ") || null,
-          fork: false,
+          // A fork: its earlier revisions, and their addresses, are another account's.
+          detail: [x.attrs.fork_of ? `fork of ${x.attrs.fork_of}` : null, x.attrs.description ? files.join(", ") : files.slice(1).join(", "), x.attrs.languages?.join(", ")].filter(Boolean).join(" · ") || null,
+          fork: Boolean(x.attrs.fork_of),
           pushed: x.attrs.updated_at ? String(x.attrs.updated_at).slice(0, 10) : null,
           tag: secrets ? { label: `${secrets} secret${secrets === 1 ? "" : "s"}`, title: "Secrets found in this gist's history" } : null,
           opened: false,
