@@ -496,6 +496,7 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
       />
       <Failed work={card.analysis} />
       {card.sameKeyAs.length ? <SameKey others={card.sameKeyAs} actions={actions} /> : null}
+      {card.keyOf.length ? <KeyOf accounts={card.keyOf} actions={actions} /> : null}
       {card.bio ? <Blurb text={card.bio} /> : null}
       {roles.length || c ? (
         <div className="flex flex-wrap gap-1 px-3.5 pb-3">
@@ -560,6 +561,30 @@ function SameKey({ others, actions }: { others: PersonCard["sameKeyAs"]; actions
             >
               {o.login ? `@${o.login}` : o.label}
             </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** An identity with no account signing with a key an analyzed account lists: most likely theirs. */
+function KeyOf({ accounts, actions }: { accounts: PersonCard["keyOf"]; actions: CardActions }) {
+  return (
+    <div className="mx-3.5 mb-3 flex gap-2 rounded-lg bg-ink/[0.05] px-2.5 py-2 text-caption text-fg-muted" role="note">
+      <KeyRound aria-hidden="true" className="mt-px size-3.5 shrink-0" strokeWidth={2} />
+      <div className="min-w-0 flex-1">
+        {accounts.map((o) => (
+          <div key={o.login} className="truncate" title={`Signs with key ${o.key}, listed on @${o.login}'s GitHub profile: most likely @${o.login}`}>
+            Signs with{" "}
+            <button
+              type="button"
+              onClick={() => actions.focus([`person:${o.login.toLowerCase()}`])}
+              className="nodrag font-semibold text-fg underline-offset-2 hover:underline"
+            >
+              @{o.login}
+            </button>
+            's profile key
           </div>
         ))}
       </div>

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import depth as depths
+from . import keys
 from .models import EntityType, Run, entity_id
 from .pivot.consensus import record_pivot, run_consensus_cmd
 from .tools import external
@@ -130,6 +131,8 @@ class Session:
                 for edge in list(run.edges):
                     if edge.src in graph.entities and edge.dst in graph.entities:
                         graph.link(graph.entities[edge.src], graph.entities[edge.dst], edge.rel)
+            # The same signing key across pages, or listed on an account analyzed.
+            keys.apply(graph, list(self.pages))
         return graph
 
     def contributions(self) -> list[dict]:

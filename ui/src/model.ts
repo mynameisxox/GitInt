@@ -129,6 +129,8 @@ export interface PersonCard {
   merged: { label: string; commits: number; key: string }[]
   /** Other GitHub accounts signing with one of its keys: most likely the same person. */
   sameKeyAs: { label: string; login: string | null; key: string }[]
+  /** Accounts analyzed in the session whose profile lists the key this identity signs with. */
+  keyOf: { login: string; key: string }[]
   contributions: ContributionInfo[]
   facts: [string, string][]
   links: ProfileLink[]
@@ -493,6 +495,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       login: o.login ? String(o.login) : null,
       key: String(o.key ?? ""),
     }))
+    const keyOf = (Array.isArray(a.key_of) ? a.key_of : [])
+      .filter((o: any) => o?.login)
+      .map((o: any) => ({ login: String(o.login), key: String(o.key ?? "") }))
     if (merged.length)
       facts.push(["Merged", `${merged.length + 1} identities · same signing key ${[...new Set(merged.map((m: { key: string }) => m.key))].join(", ")}`])
     return {
@@ -512,6 +517,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       keys,
       merged,
       sameKeyAs,
+      keyOf,
       contributions: contribs,
       facts,
       links: linksOf(a.links),
@@ -949,6 +955,7 @@ function pendingAccount(id: string, login: string, analysis: Work | null): Perso
     keys: [],
     merged: [],
     sameKeyAs: [],
+    keyOf: [],
     contributions: [],
     facts: [],
     links: [],
