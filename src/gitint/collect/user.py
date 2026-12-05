@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..github.api import GitHubAPI
+from ..github.social import gather, readme_emails
 from ..models import EntityType, Run, Source
 from ..scan.emails import EMAIL_RE, classify, extract
 
@@ -52,6 +53,12 @@ def analyze_user(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
 
     if profile.get("email"):
         add_email(profile["email"], Source(kind="profile", ref=login))
+
+    step("links…")
+    readme = api.profile_readme(login)
+    person.attrs["links"] = gather(profile, api.social_accounts(login), readme)
+    for address in readme_emails(readme):
+        add_email(address, Source(kind="readme", ref=f"{login}/{login}"))
 
     step("keys…")
     gpg = api.gpg_text(login)

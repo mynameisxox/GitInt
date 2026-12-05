@@ -108,6 +108,20 @@ class GitHubAPI:
         return [{"login": u.get("login"), "id": u.get("id"), "type": u.get("type")}
                 for u in batch if isinstance(u, dict)]
 
+    def social_accounts(self, login: str) -> list[dict]:
+        """The other accounts a user or organization lists on its GitHub profile."""
+        data = self._get(f"/users/{login}/social_accounts").json()
+        return [s for s in data if isinstance(s, dict)] if isinstance(data, list) else []
+
+    def profile_readme(self, login: str, org: bool = False) -> str:
+        """The README shown on a profile: <login>/<login> for a user,
+        <org>/.github's profile/README.md for an organization. Empty if none."""
+        path = (f"/repos/{login}/.github/contents/profile/README.md" if org
+                else f"/repos/{login}/{login}/readme")
+        r = self._client.get(f"{API_ROOT}{path}",
+                             headers={"Accept": "application/vnd.github.raw"})
+        return r.text[:200_000] if r.status_code == 200 else ""
+
     def org(self, login: str) -> dict:
         return self._get(f"/orgs/{login}").json()
 

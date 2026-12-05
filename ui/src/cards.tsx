@@ -31,6 +31,7 @@ import type {
   ListItem,
   OrgCard,
   PersonCard,
+  ProfileLink,
   RepoCard,
   SecretsCard,
   Target,
@@ -192,6 +193,42 @@ function Facts({ facts }: { facts: [string, string][] }) {
         </div>
       ))}
     </dl>
+  )
+}
+
+const ORIGIN: Record<string, string> = {
+  profile: "listed on their GitHub profile",
+  bio: "linked from their bio",
+  README: "linked from their profile README",
+}
+
+/** Their other accounts, each opening in a new tab; where it was found, when not on the profile itself. */
+function Links({ links }: { links: ProfileLink[] }) {
+  if (!links.length) return null
+  return (
+    <Section label="Links" count={links.length}>
+      <ul className="-mx-1.5">
+        {links.map((l) => {
+          const where = l.from.map((f) => ORIGIN[f] ?? f).join(", ")
+          return (
+            <li key={l.url}>
+              <a
+                href={l.url}
+                target="_blank"
+                rel="noreferrer noopener"
+                title={`${l.url} — ${where}`}
+                className="group/link press nodrag flex h-7 items-center gap-2 rounded-lg px-1.5 hover:bg-hover"
+              >
+                <span className="shrink-0 font-medium text-fg">{l.site}</span>
+                <span className="min-w-0 truncate text-caption text-fg-subtle">{l.handle}</span>
+                {l.from.includes("profile") ? null : <Chip>{l.from.includes("README") ? "README" : l.from[0]}</Chip>}
+                <ArrowUpRight aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-fg-subtle group-hover/link:text-fg" strokeWidth={1.75} />
+              </a>
+            </li>
+          )
+        })}
+      </ul>
+    </Section>
   )
 }
 
@@ -357,6 +394,7 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
         </div>
       ) : null}
       <Facts facts={card.facts} />
+      <Links links={card.links} />
       {card.orgs.length ? (
         <Section label="Organizations" count={card.orgs.length}>
           <ul className="-mx-1.5">
@@ -397,6 +435,7 @@ function Org({ card, actions }: { card: OrgCard; actions: CardActions }) {
       <Failed work={card.analysis} />
       {card.description ? <Blurb text={card.description} /> : null}
       <Facts facts={card.facts} />
+      <Links links={card.links} />
       <Idents usernames={card.usernames} emails={card.emails} actions={actions} />
     </Shell>
   )

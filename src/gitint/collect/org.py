@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..github.api import GitHubAPI
+from ..github.social import gather, readme_emails
 from ..models import EntityType, Run, Source
 from ..scan.emails import classify
 
@@ -39,13 +40,22 @@ def analyze_org(run: Run, login: str, api: GitHubAPI, max_repos: int = 100,
     handle = run.upsert(EntityType.USERNAME, login, attrs={"profile": org.attrs["url"]},
                         source=Source(kind="api", ref=f"orgs/{login}"))
     run.link(org, handle, "username")
-    if profile.get("email"):
-        info = classify(profile["email"])
+    def add_email(address: str, source: Source) -> None:
+        info = classify(address)
         email = run.upsert(EntityType.EMAIL, info.email,
                            attrs={"noreply": info.is_noreply, "bot": info.is_bot,
                                   "example": info.is_example, "pivotable": info.usable},
-                           source=Source(kind="profile", ref=login))
+                           source=source)
         run.link(org, email, "email")
+
+    if profile.get("email"):
+        add_email(profile["email"], Source(kind="profile", ref=login))
+
+    step("links…")
+    readme = api.profile_readme(login, org=True)
+    org.attrs["links"] = gather(profile, api.social_accounts(login), readme)
+    for address in readme_emails(readme):
+        add_email(address, Source(kind="readme", ref=f"{login}/.github"))
 
     step("members…")
     members = api.org_members_page(login, 1)

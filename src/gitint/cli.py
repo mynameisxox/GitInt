@@ -1147,7 +1147,8 @@ def _print_user(run: Run, login: str) -> None:
         ("Company", a.get("company")),
         ("Location", a.get("location")),
         ("Blog", _link(blog, blog if str(blog).startswith("http") else f"https://{blog}") if blog else None),
-        ("Twitter", _link(f"@{a['twitter']}", f"https://x.com/{a['twitter']}") if a.get("twitter") else None),
+        ("Twitter", _link(f"@{a['twitter']}", f"https://x.com/{a['twitter']}")
+         if a.get("twitter") and "links" not in a else None),
         ("Joined", (a.get("created_at") or "")[:10]),
         ("Network", f"{a.get('followers') or 0:,} followers · {a.get('following') or 0:,} following"),
         ("Avatar", _link(a["avatar_url"], a["avatar_url"]) if a.get("avatar_url") else None),
@@ -1155,6 +1156,7 @@ def _print_user(run: Run, login: str) -> None:
         if value:
             grid.add_row(label, value)
     console.print(grid)
+    _print_links(a.get("links") or [])
 
     emails = _linked(run, person.id, "email")
     _section(f"Emails ({len(emails)})")
@@ -1163,7 +1165,8 @@ def _print_user(run: Run, login: str) -> None:
         for e in sorted(emails, key=lambda e: (e.attrs.get("noreply", False), e.value)):
             kinds = [s.kind for s in e.sources]
             origin = ", ".join(dict.fromkeys(
-                {"profile": "public profile", "gpg_key": "GPG key"}.get(k, k) for k in kinds
+                {"profile": "public profile", "gpg_key": "GPG key",
+                 "readme": "profile README"}.get(k, k) for k in kinds
                 if k != "commit"))
             commits = kinds.count("commit")
             if commits:
@@ -1213,6 +1216,21 @@ def _print_user(run: Run, login: str) -> None:
 REPOS_SHOWN = 25
 
 
+def _print_links(links: list[dict]) -> None:
+    """Their other accounts: declared on GitHub, or linked from their bio or README."""
+    if not links:
+        return
+    _section(f"Links ({len(links)})")
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="dim", no_wrap=True)
+    for link in links:
+        where = [f for f in link.get("from", []) if f != "profile"]
+        grid.add_row(link.get("site") or "", _link(link.get("handle") or link["url"], link["url"]),
+                     f"[dim]from {', '.join(where)}[/]" if where and "profile" not in
+                     link.get("from", []) else "")
+    console.print(grid)
+
+
 def _print_org(run: Run, login: str) -> None:
     org = run.entities.get(entity_id(EntityType.ORG, login))
     if org is None:
@@ -1235,7 +1253,8 @@ def _print_org(run: Run, login: str) -> None:
         ("Location", a.get("location")),
         ("Blog", _link(blog, blog if str(blog).startswith("http") else f"https://{blog}") if blog else None),
         ("Email", a.get("public_email")),
-        ("Twitter", _link(f"@{a['twitter']}", f"https://x.com/{a['twitter']}") if a.get("twitter") else None),
+        ("Twitter", _link(f"@{a['twitter']}", f"https://x.com/{a['twitter']}")
+         if a.get("twitter") and "links" not in a else None),
         ("Created", (a.get("created_at") or "")[:10]),
         ("Verified", "yes (domain verified by GitHub)" if a.get("verified") else None),
         ("Network", f"{a.get('followers') or 0:,} followers"),
@@ -1244,6 +1263,7 @@ def _print_org(run: Run, login: str) -> None:
         if value:
             grid.add_row(label, value)
     console.print(grid)
+    _print_links(a.get("links") or [])
 
     members = _linked(run, org.id, "member")
     more = (a.get("members_first_page") or 0) > len(members)

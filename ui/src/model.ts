@@ -49,6 +49,15 @@ export interface Ident {
   deep: boolean
 }
 
+/** Another account of theirs: declared on GitHub, or linked from their bio or profile README. */
+export interface ProfileLink {
+  site: string
+  handle: string
+  url: string
+  /** Where it was found: "profile" (declared on GitHub), "bio", "README". */
+  from: string[]
+}
+
 export interface ContributionInfo {
   repo: string
   commits: number
@@ -71,6 +80,7 @@ export interface PersonCard {
   bot: boolean
   contributions: ContributionInfo[]
   facts: [string, string][]
+  links: ProfileLink[]
   /** Its organizations, as rows: analyze one, open it on GitHub. */
   orgs: ListItem[]
   usernames: Ident[]
@@ -91,6 +101,7 @@ export interface OrgCard {
   description: string | null
   analyzed: boolean
   facts: [string, string][]
+  links: ProfileLink[]
   usernames: Ident[]
   emails: Ident[]
   analysis: Work | null
@@ -323,7 +334,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     if (a.company) facts.push(["Company", a.company])
     if (a.location) facts.push(["Location", a.location])
     if (a.blog) facts.push(["Blog", a.blog])
-    if (a.twitter) facts.push(["X", `@${a.twitter}`])
+    if (a.twitter && !a.links) facts.push(["X", `@${a.twitter}`])
     if (a.created_at) facts.push(["Joined", String(a.created_at).slice(0, 10)])
     if (a.followers != null) facts.push(["Network", `${fmt(a.followers)} followers · ${fmt(a.following ?? 0)} following`])
     const ssh = linked(e.id, "ssh_key").length
@@ -343,6 +354,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       bot: !login && emails.length > 0 && emails.every((m) => !m.pivotable),
       contributions: contribs,
       facts,
+      links: linksOf(a.links),
       orgs: linked(e.id, "member_of").map((o) => ({
         key: o.id,
         label: o.value,
@@ -367,7 +379,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const facts: [string, string][] = []
     if (a.location) facts.push(["Location", a.location])
     if (a.blog) facts.push(["Blog", a.blog])
-    if (a.twitter) facts.push(["X", `@${a.twitter}`])
+    if (a.twitter && !a.links) facts.push(["X", `@${a.twitter}`])
     if (a.created_at) facts.push(["Created", String(a.created_at).slice(0, 10)])
     if (a.verified) facts.push(["Verified", "domain verified by GitHub"])
     if (a.followers != null) facts.push(["Network", `${fmt(a.followers)} followers`])
@@ -381,6 +393,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       description: a.description ?? null,
       analyzed: pageIds.has(e.id),
       facts,
+      links: linksOf(a.links),
       ...idents(e.id),
       analysis: pageIds.has(e.id) ? null : analysisOf("account", e.value),
       from: null,
@@ -666,6 +679,7 @@ function pendingAccount(id: string, login: string, analysis: Work | null): Perso
     bot: false,
     contributions: [],
     facts: [],
+    links: [],
     orgs: [],
     usernames: [],
     emails: [],
@@ -760,10 +774,17 @@ function secretScan(page: Page | undefined, secrets: Entity[]): RepoCard["scan"]
   return { state: "none", title: "None found", detail: "" }
 }
 
+function linksOf(raw: unknown): ProfileLink[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((l) => l && typeof l.url === "string" && /^https?:\/\//i.test(l.url))
+    .map((l) => ({ site: String(l.site ?? ""), handle: String(l.handle ?? ""), url: l.url, from: Array.isArray(l.from) ? l.from.map(String) : [] }))
+}
+
 function emailOrigin(e: Entity): string {
   const kinds = e.sources.map((s) => s.kind)
   const named = [...new Set(kinds.filter((k) => k !== "commit" && k !== "pivot"))].map(
-    (k) => ({ profile: "public profile", gpg_key: "GPG key" })[k] ?? k,
+    (k) => ({ profile: "public profile", gpg_key: "GPG key", readme: "profile README" })[k] ?? k,
   )
   const commits = kinds.filter((k) => k === "commit").length
   if (commits) named.push(`${commits} commit${commits > 1 ? "s" : ""}`)
