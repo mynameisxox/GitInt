@@ -80,6 +80,15 @@ export interface ProfileLink {
   from: string[]
 }
 
+export interface SignKey {
+  kind: "gpg" | "ssh"
+  id: string
+  short: string
+  commits: number
+  /** The account whose GitHub profile lists it. */
+  onProfile: string | null
+}
+
 export interface Activity {
   grid: number[][]
   commits: number
@@ -113,6 +122,10 @@ export interface PersonCard {
   gone: boolean
   /** When it commits: weekday (Monday first) by hour, in its local time. */
   activity: Activity | null
+  /** Keys its commits are signed with, the most used first. */
+  keys: SignKey[]
+  /** Other identities (names, addresses) merged into it: they sign with one of its keys. */
+  merged: { label: string; commits: number; key: string }[]
   contributions: ContributionInfo[]
   facts: [string, string][]
   links: ProfileLink[]
@@ -454,6 +467,20 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     if (gone) facts.push(["Account", "deleted from GitHub"])
     const { usernames, emails } = idents(e.id)
     const activity = activityOf(a.activity, "account") ?? activityOf(sumGrids((contributions.get(e.id) ?? []).map((c) => c.activity)), "repos")
+    const keys: SignKey[] = (Array.isArray(a.signing_keys) ? a.signing_keys : []).map((k: any) => ({
+      kind: k.kind === "ssh" ? "ssh" : "gpg",
+      id: String(k.id),
+      short: String(k.short ?? k.id),
+      commits: Number(k.commits) || 0,
+      onProfile: k.on_profile ?? null,
+    }))
+    const merged = (Array.isArray(a.merged_identities) ? a.merged_identities : []).map((m: any) => ({
+      label: [m.names?.[0], m.emails?.[0] && `<${m.emails[0]}>`].filter(Boolean).join(" ") || String(m.login ?? "?"),
+      commits: Number(m.commits) || 0,
+      key: String(m.key ?? ""),
+    }))
+    if (merged.length)
+      facts.push(["Merged", `${merged.length + 1} identities · same signing key ${[...new Set(merged.map((m: { key: string }) => m.key))].join(", ")}`])
     return {
       kind: "person",
       id: e.id,
@@ -468,6 +495,8 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       former,
       gone,
       activity,
+      keys,
+      merged,
       contributions: contribs,
       facts,
       links: linksOf(a.links),
@@ -849,6 +878,13 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     }
   }
 
+  // The same signing key under two cards kept apart (an agent's commits signed
+  // with someone's key, two accounts): a link between them.
+  for (const e of state.edges) {
+    if (e.rel === "same_key" && e.src < e.dst && nodes.has(e.src) && nodes.has(e.dst))
+      cross.push({ src: e.src, dst: e.dst, rel: "same signing key" })
+  }
+
   // Analyzed pages hang under their parent; move them before the lists so the
   // trail of exploration reads first.
   for (const n of nodes.values()) {
@@ -871,7 +907,8 @@ function sumGrids(grids: unknown[]): number[][] | null {
 function activityOf(grid: unknown, from: Activity["from"]): Activity | null {
   if (!isGrid(grid)) return null
   const commits = grid.reduce((n, row) => n + row.reduce((m, x) => m + (Number(x) || 0), 0), 0)
-  return commits ? { grid, commits, from } : null
+  // A handful of commits draws no pattern.
+  return commits >= 10 ? { grid, commits, from } : null
 }
 
 /** An own repo a searched email committed to: how many commits, on hover by which address. */
@@ -903,6 +940,8 @@ function pendingAccount(id: string, login: string, analysis: Work | null): Perso
     former: [],
     gone: false,
     activity: null,
+    keys: [],
+    merged: [],
     contributions: [],
     facts: [],
     links: [],

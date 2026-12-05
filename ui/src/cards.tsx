@@ -37,6 +37,7 @@ import type {
   ProfileLink,
   RepoCard,
   SearchSection,
+  SignKey,
   SecretsCard,
   Target,
   Work,
@@ -483,6 +484,15 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
             </Chip>
           ))}
           {c?.timezone ? <Chip title="Commit timezone (share of commits)">{c.timezone}</Chip> : null}
+          {card.keys.slice(0, 2).map((k) => (
+            <Chip key={k.id} tone={k.onProfile ? "strong" : "default"} title={keyTitle(k, card.login)}>
+              <KeyRound aria-hidden="true" className="size-3" strokeWidth={2} />
+              <span className="font-mono text-[0.68rem]">{k.short}</span>
+            </Chip>
+          ))}
+          {card.keys.length > 2 ? (
+            <Chip title={card.keys.slice(2).map((k) => keyTitle(k, card.login)).join("\n")}>+{card.keys.length - 2}</Chip>
+          ) : null}
         </div>
       ) : null}
       <Facts facts={card.facts} />
@@ -500,6 +510,12 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
       <Idents usernames={card.usernames} emails={card.emails} actions={actions} />
     </Shell>
   )
+}
+
+function keyTitle(k: SignKey, login: string | null): string {
+  const what = `${fmt(k.commits)} commit${k.commits === 1 ? "" : "s"} signed with ${k.kind === "gpg" ? "GPG key" : "SSH key"} ${k.id}`
+  if (!k.onProfile) return what
+  return `${what}, listed on ${k.onProfile.toLowerCase() === (login ?? "").toLowerCase() ? "their" : `@${k.onProfile}'s`} GitHub profile`
 }
 
 function AnalyzedMark() {

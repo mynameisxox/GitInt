@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 from ..github.api import GitHubAPI, RepoRef
@@ -10,6 +11,7 @@ from ..github.links import blob_url, diff_url
 from ..models import EntityType, Run, Source
 from ..scan.secrets import fingerprint
 from ..scan import activity
+from ..scan.signatures import commit_signers
 from ..scan.emails import EMAIL_RE, classify
 
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -65,6 +67,7 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
             "login": login, "names": set(), "emails": {}, "commits": 0,
             "first": date, "last": date, "timezones": {}, "account_id": None,
             "former": set(), "gone": False, "activity": activity.empty(),
+            "keys": Counter(), "merged": [], "same_key": set(),
         })
         if login and not person["login"]:
             person["login"] = login
@@ -87,25 +90,37 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
 
     root = _root_commit(clone.path)
     first_key = None
+    signers = commit_signers(clone.path)
     for c in commits:
         key = register(c["author_name"], c["author_email"], c["author_date"], c["sha"], "author")
         if c["sha"] == root:
             first_key = key
+        signer = key
         if c["committer_email"] != c["author_email"]:
-            register(c["committer_name"], c["committer_email"], c["committer_date"],
-                     c["sha"], "committer")
+            signer = register(c["committer_name"], c["committer_email"], c["committer_date"],
+                              c["sha"], "committer")
+        # A commit is signed by whoever committed it.
+        if c["sha"] in signers:
+            people[signer]["keys"][signers[c["sha"]]] += 1
         for name, email in _TRAILER_RE.findall(c["body"] or ""):
             register(name, email, c["author_date"], c["sha"], "trailer")
 
     renamed = _follow_renames(people, current, api)
     if first_key in renamed:
         first_key = renamed[first_key]
+    joined = _join_by_key(people)
+    first_key = joined.get(first_key, first_key)
+    on_profile = _keys_on_profiles(people, api)
 
     owner = (repo_meta.get("owner") or {})
     owner_login = (owner.get("login") or "").lower() if owner.get("type") == "User" else ""
-    for key, person in people.items():
-        label = person["login"] or next(iter(person["names"]), None) or \
+    def label_of(person: dict) -> str:
+        return person["login"] or next(iter(sorted(person["names"])), None) or \
             next(iter(person["emails"]), "unknown")
+
+    labels = {key: label_of(person) for key, person in people.items()}
+    for key, person in people.items():
+        label = labels[key]
         roles = []
         if owner_login and (person["login"] or "").lower() == owner_login:
             roles.append("owner")
@@ -126,6 +141,11 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
                 "former_logins": sorted(person["former"]) or None,
                 "account_gone": person["gone"] or None,
                 "repo_activity": person["activity"] if activity.total(person["activity"]) else None,
+                "signing_keys": [
+                    {"kind": k.kind, "id": k.id, "short": k.short, "commits": n,
+                     "public": k.public or None, "on_profile": on_profile.get(k)}
+                    for k, n in person["keys"].most_common()] or None,
+                "merged_identities": person["merged"] or None,
             },
             source=Source(kind="commit", ref=ref.full),
         )
@@ -136,6 +156,9 @@ def analyze_repo(run: Run, ref: RepoRef, clone: CloneResult, api: GitHubAPI,
                 attrs={"profile": f"https://github.com/{person['login']}"},
                 source=Source(kind="commit", ref=ref.full))
             run.link(person_entity, username_entity, "username")
+        for other in person["same_key"]:
+            if other in labels and other != key:
+                run.link(person_entity, run.upsert(EntityType.PERSON, labels[other]), "same_key")
         for email, info in person["emails"].items():
             email_entity = run.upsert(
                 EntityType.EMAIL, email,
@@ -218,9 +241,87 @@ def _merge(into: dict, other: dict) -> None:
         into["timezones"][tz] = into["timezones"].get(tz, 0) + n
     into["account_id"] = into["account_id"] or other["account_id"]
     into["former"] |= other["former"]
+    into["keys"] += other["keys"]
+    into["merged"] += other["merged"]
+    into["same_key"] |= other["same_key"]
     for day, hours in enumerate(other["activity"]):
         for hour, n in enumerate(hours):
             into["activity"][day][hour] += n
+
+
+def _shared_identity(person: dict) -> bool:
+    """An identity several people commit as (an AI agent, a bot, a CI): its
+    commits signed with someone's key say who used it, not that it is them."""
+    infos = list(person["emails"].values())
+    return bool(infos) and all(i.is_bot or i.is_example for i in infos)
+
+
+def _join_by_key(people: dict[str, dict]) -> dict[str, str]:
+    """One contributor for the identities a signing key is shared by.
+
+    Kept apart, but linked (same_key): a shared identity (an agent or a bot)
+    and two different GitHub accounts. Returns merged key -> the key kept.
+    """
+    by_key: dict = {}
+    for pkey, person in people.items():
+        for k in person["keys"]:
+            by_key.setdefault(k, []).append(pkey)
+    parent: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        while parent.get(x, x) != x:
+            x = parent[x]
+        return x
+
+    reason: dict[str, str] = {}
+    for k, owners in by_key.items():
+        for a, b in zip(owners, owners[1:]):
+            ra, rb = find(a), find(b)
+            if ra == rb:
+                continue
+            pa, pb = people[ra], people[rb]
+            la, lb = (pa["login"] or "").lower(), (pb["login"] or "").lower()
+            if _shared_identity(people[a]) or _shared_identity(people[b]) or (la and lb and la != lb):
+                people[a]["same_key"].add(b)
+                people[b]["same_key"].add(a)
+                continue
+            # Kept: the one with a GitHub account, else the one with more commits.
+            keep, drop = (ra, rb) if (bool(pa["login"]), pa["commits"]) >= (bool(pb["login"]), pb["commits"]) else (rb, ra)
+            parent[drop] = keep
+            reason[drop] = k.short
+    moved: dict[str, str] = {}
+    for drop in sorted(parent, key=lambda d: -people[d]["commits"]):
+        keep = find(drop)
+        other = people.pop(drop)
+        people[keep]["merged"].append({
+            "names": sorted(other["names"]), "emails": sorted(other["emails"]),
+            "login": other["login"], "commits": other["commits"], "key": reason[drop]})
+        merged_away = other["merged"]
+        other["merged"] = []
+        _merge(people[keep], other)
+        people[keep]["merged"] += merged_away
+        moved[drop] = keep
+    # Links to a contributor that was merged away point to the one kept.
+    for person in people.values():
+        person["same_key"] = {moved.get(o, o) for o in person["same_key"]}
+    return moved
+
+
+PROFILE_LOOKUPS = 30  # contributors whose GitHub keys are fetched, the most signed first
+
+
+def _keys_on_profiles(people: dict[str, dict], api: GitHubAPI) -> dict:
+    """Signing key -> the login whose GitHub profile lists it."""
+    signed = sorted((p for p in people.values() if p["login"] and p["keys"]),
+                    key=lambda p: -sum(p["keys"].values()))[:PROFILE_LOOKUPS]
+    found: dict = {}
+    for person in signed:
+        gpg_ids, ssh_keys = api.signing_keys(person["login"])
+        for k in person["keys"]:
+            if (k.kind == "gpg" and k.id in gpg_ids) or (
+                    k.kind == "ssh" and k.public.split()[:2] in ssh_keys):
+                found[k] = person["login"]
+    return found
 
 
 def _root_commit(repo_path: Path) -> str | None:

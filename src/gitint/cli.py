@@ -1392,6 +1392,11 @@ def _print_people(run: Run) -> None:
             name.append(f" (formerly {', '.join(p.attrs['former_logins'])})", style="dim")
         if p.attrs.get("account_gone"):
             name.append(" (account deleted)", style="dim")
+        merged = p.attrs.get("merged_identities") or []
+        if merged:
+            keys = ", ".join(dict.fromkeys(m["key"] for m in merged))
+            name.append(f" (+{len(merged)} identit{'y' if len(merged) == 1 else 'ies'}, "
+                        f"same signing key {keys})", style="dim")
         table.add_row(
             name,
             ", ".join(emails_by_person.get(p.id, [])) or "—",

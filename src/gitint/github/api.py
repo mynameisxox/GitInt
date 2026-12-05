@@ -118,6 +118,22 @@ class GitHubAPI:
             return None
         return (r.json() or {}).get("login") or None
 
+    def signing_keys(self, login: str) -> tuple[set[str], list[list[str]]]:
+        """The keys an account signs commits with, as listed on its profile: GPG
+        key ids (subkeys included), and SSH signing keys as [type, base64]."""
+        gpg: set[str] = set()
+        data = self._get(f"/users/{login}/gpg_keys").json()
+        for key in data if isinstance(data, list) else []:
+            for k in [key, *(key.get("subkeys") or [])]:
+                if isinstance(k, dict) and k.get("key_id"):
+                    gpg.add(str(k["key_id"]).upper())
+        ssh: list[list[str]] = []
+        data = self._get(f"/users/{login}/ssh_signing_keys").json()
+        for key in data if isinstance(data, list) else []:
+            if isinstance(key, dict) and key.get("key"):
+                ssh.append(str(key["key"]).split()[:2])
+        return gpg, ssh
+
     def user_gists(self, login: str, limit: int = 100) -> list[dict]:
         """The account's public gists, the latest updated first."""
         data = self._get(f"/users/{login}/gists", per_page=min(limit, 100)).json()
