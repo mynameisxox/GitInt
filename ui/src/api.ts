@@ -6,7 +6,7 @@ export interface Source {
 
 export interface Entity {
   id: string
-  type: "repo" | "person" | "email" | "username" | "org" | "ssh_key" | "secret" | "account"
+  type: "repo" | "person" | "email" | "username" | "org" | "ssh_key" | "secret" | "account" | "gist"
   value: string
   attrs: Record<string, any>
   sources: Source[]
@@ -31,6 +31,10 @@ export interface Page {
     /** Why the secret scan did not run: "--no-secrets", "light clone"… */
     secrets_skipped?: string
     secret_tools?: string
+    /** How far the analysis dug. */
+    depth?: AnalysisDepth
+    /** What its caps left out: the page is not exhaustive. */
+    limits?: string[]
   }
 }
 
@@ -57,6 +61,8 @@ export interface Contribution {
   timezones: Record<string, number>
   roles: string[]
   first_commit: string | null
+  /** Commits by weekday (Monday first) and hour, in the author's local time. */
+  activity?: number[][] | null
   last_commit: string | null
 }
 
@@ -66,12 +72,27 @@ export interface SessionState {
   edges: GraphEdge[]
   contributions: Contribution[]
   jobs: Record<string, Job>
+  /** GitHub commit searches started from this page, by lowercased address. */
+  searches?: Record<string, Job>
   /** Analyses started from this page, by "account:login" or "repo:owner/name". */
   analyses: Record<string, Analysis>
   busy: string | null
   consensus: boolean
   /** Analyses can be started from this page. */
   analyze: boolean
+  /** The depth analyses use unless this page picks another (`--depth`, config). */
+  depth: AnalysisDepth | null
+  /** The save this session was last written to or opened from, if any. */
+  save: SaveStatus
+}
+
+export interface SaveStatus {
+  name: string | null
+  at: string | null
+  /** Something changed since it was saved (or it never was). */
+  unsaved: boolean
+  /** The name offered for a first save. */
+  suggested: string
 }
 
 /** The per-launch token travels in the URL fragment GitInt prints. */
@@ -108,16 +129,32 @@ export async function startConsensus(target: string, mode: SearchDepth): Promise
   return data
 }
 
+/** Searches GitHub for the commits `target` (an email of an analyzed account) authored. */
+export async function startGitHubSearch(target: string, depth: AnalysisDepth): Promise<Job> {
+  const res = await fetch("/api/github-search", {
+    method: "POST",
+    headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify({ target, depth }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error ?? `GitInt answered ${res.status}`)
+  return data
+}
+
+/** How far an analysis digs: the lists read and lookups made (see depth.py). */
+export type AnalysisDepth = "fast" | "standard" | "deep"
+
 export async function startAnalysis(
   kind: Analysis["kind"],
   target: string,
   parent: string | null,
   grep: string | null = null,
+  depth: AnalysisDepth | null = null,
 ): Promise<Analysis> {
   const res = await fetch("/api/analyze", {
     method: "POST",
     headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
-    body: JSON.stringify({ kind, target, parent, grep }),
+    body: JSON.stringify({ kind, target, parent, grep, depth }),
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error ?? `GitInt answered ${res.status}`)
@@ -132,4 +169,36 @@ export async function checkGrep(pattern: string): Promise<{ ok: boolean; error: 
     body: JSON.stringify({ pattern }),
   })
   return res.ok ? res.json() : { ok: false, error: `GitInt answered ${res.status}` }
+}
+
+/** The graph view's layout as GitInt keeps it (for a reload, or a save): empty at first. */
+export async function fetchLayout(): Promise<Record<string, unknown>> {
+  const res = await fetch("/api/layout", { headers: { "X-GitInt-Token": token }, cache: "no-store" })
+  if (res.status === 401) throw new AuthError()
+  if (!res.ok) throw new Error(`GitInt answered ${res.status}`)
+  return res.json()
+}
+
+export async function postLayout(layout: unknown): Promise<void> {
+  const res = await fetch("/api/layout", {
+    method: "POST",
+    headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify(layout),
+  })
+  if (!res.ok) throw new Error(`GitInt answered ${res.status}`)
+}
+
+export class SaveExists extends Error {}
+
+/** Writes the session to a save; without a name, to the one it was saved to. */
+export async function saveSession(name: string | null, replace = false): Promise<{ name: string; size: number }> {
+  const res = await fetch("/api/save", {
+    method: "POST",
+    headers: { "X-GitInt-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify({ name, replace }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (res.status === 409 && data.exists) throw new SaveExists(data.error)
+  if (!res.ok) throw new Error(data.error ?? `GitInt answered ${res.status}`)
+  return data
 }

@@ -83,9 +83,10 @@ def remove_clone(path: Path) -> None:
 
 
 def iter_commits(repo_path: Path) -> list[dict]:
-    """One record per commit across all refs, newest first."""
-    fmt = "%H%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%B%x1e"
-    proc = _git(["log", "--all", "--no-merges", f"--format={fmt}"], cwd=repo_path)
+    """One record per commit across all refs, newest first, merges included
+    (marked: whoever merges is a contributor too, but did not write them)."""
+    fmt = "%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%B%x1e"
+    proc = _git(["log", "--all", f"--format={fmt}"], cwd=repo_path)
     if proc.returncode != 0:
         return []
     records = []
@@ -94,11 +95,12 @@ def iter_commits(repo_path: Path) -> list[dict]:
         if not raw:
             continue
         parts = raw.split("\x1f")
-        if len(parts) < 8:
+        if len(parts) < 9:
             continue
-        sha, an, ae, ad, cn, ce, cd, body = parts[:8]
+        sha, parents, an, ae, ad, cn, ce, cd, body = parts[:9]
         records.append({
-            "sha": sha, "author_name": an, "author_email": ae, "author_date": ad,
+            "sha": sha, "merge": len(parents.split()) > 1,
+            "author_name": an, "author_email": ae, "author_date": ad,
             "committer_name": cn, "committer_email": ce, "committer_date": cd,
             "body": body,
         })

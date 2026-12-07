@@ -15,6 +15,7 @@ class EntityType(str, Enum):
     SSH_KEY = "ssh_key"
     SECRET = "secret"
     ACCOUNT = "account"
+    GIST = "gist"
 
 
 @dataclass
@@ -33,9 +34,12 @@ class Entity:
     sources: list[Source] = field(default_factory=list)
 
     def add_source(self, source: Source) -> None:
-        for s in self.sources:
-            if (s.kind, s.ref, s.detail) == (source.kind, source.ref, source.detail):
-                return
+        key = (source.kind, source.ref, source.detail)
+        seen = _index(self, "_source_keys", self.sources,
+                      lambda s: (s.kind, s.ref, s.detail))
+        if key in seen:
+            return
+        seen.add(key)
         self.sources.append(source)
 
 
@@ -44,6 +48,17 @@ class Edge:
     src: str
     dst: str
     rel: str
+
+
+def _index(owner, name: str, items: list, key) -> set:
+    """The keys of `items`, kept beside it so a duplicate check is a set lookup,
+    not a scan. Rebuilt when the list is replaced or changed from outside (its
+    length no longer matches)."""
+    cached = owner.__dict__.get(name)
+    if cached is None or cached[0] is not items or len(cached[1]) != len(items):
+        cached = (items, {key(i) for i in items})
+        owner.__dict__[name] = cached
+    return cached[1]
 
 
 def entity_id(type: EntityType, value: str) -> str:
@@ -72,10 +87,18 @@ class Run:
             entity.add_source(source)
         return entity
 
+    def limit(self, note: str) -> None:
+        """Note what a cap left out, shown with the page: the run is not exhaustive."""
+        notes = self.meta.setdefault("limits", [])
+        if note not in notes:
+            notes.append(note)
+
     def link(self, src: Entity, dst: Entity, rel: str) -> None:
-        for e in self.edges:
-            if (e.src, e.dst, e.rel) == (src.id, dst.id, rel):
-                return
+        key = (src.id, dst.id, rel)
+        seen = _index(self, "_edge_keys", self.edges, lambda e: (e.src, e.dst, e.rel))
+        if key in seen:
+            return
+        seen.add(key)
         self.edges.append(Edge(src=src.id, dst=dst.id, rel=rel))
 
     def to_dict(self) -> dict:

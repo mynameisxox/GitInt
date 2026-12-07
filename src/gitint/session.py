@@ -10,6 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import depth as depths
+from . import keys
 from .models import EntityType, Run, entity_id
 from .pivot.consensus import record_pivot, run_consensus_cmd
 from .tools import external
@@ -19,7 +21,6 @@ if TYPE_CHECKING:
 
 ACCOUNT_JOBS = 3  # user and organization analyses: GitHub API calls only
 REPO_JOBS = 1  # a clone, then TruffleHog and Gitleaks, which use every core already
-MAX_REPOS = 100
 PR_REFS_LIMIT = 1000  # above, a repo's pull requests are left out (the terminal asks)
 _LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
@@ -49,6 +50,7 @@ class Analysis:
     target: str
     parent: str | None
     grep: str | None = None  # a repo's extra regex, as `gitint repo --grep`
+    depth: str = "standard"  # fast, standard or deep, as `--depth`
     state: str = "running"  # running, done, failed
     error: str = ""
 
@@ -63,8 +65,19 @@ class Session:
     busy: str | None = None
     pivots: Run = field(default_factory=lambda: Run(target="consensus", kind="consensus"))
     jobs: dict[str, Job] = field(default_factory=dict)
+    # GitHub's commit search on an email the analysis of its account left out,
+    # by lowercased address. Results go in `pivots`, with Consensus's.
+    searches: dict[str, Job] = field(default_factory=dict)
     analyses: dict[str, Analysis] = field(default_factory=dict)
     config: "Config | None" = None
+    # The graph view's layout (cards moved by hand, zones), kept here so a reload
+    # or a save finds it again. Opaque to GitInt.
+    ui: dict | None = None
+    ui_rev: int = 0
+    # The save this session was last written to or opened from.
+    save_name: str | None = None
+    saved_at: str | None = None
+    saved_fingerprint: tuple | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     _account_slots: threading.Semaphore = field(
         default_factory=lambda: threading.Semaphore(ACCOUNT_JOBS))
@@ -75,6 +88,26 @@ class Session:
         with self.lock:
             if not any(p.run is run for p in self.pages):
                 self.pages.append(Page(kind, name, parent, run))
+
+    def set_ui(self, ui: dict) -> None:
+        with self.lock:
+            if ui != self.ui:
+                self.ui = ui
+                self.ui_rev += 1
+
+    def fingerprint(self) -> tuple:
+        """Changes when something a save holds does: a page, what a run found, the layout."""
+        with self.lock:
+            runs = [p.run for p in self.pages] + [self.pivots]
+            return (len(self.pages), self.ui_rev,
+                    *((len(r.entities), len(r.edges), len(r.meta)) for r in runs))
+
+    def saved(self, name: str, at: str | None, fingerprint: tuple) -> None:
+        self.save_name, self.saved_at, self.saved_fingerprint = name, at, fingerprint
+
+    @property
+    def unsaved(self) -> bool:
+        return self.saved_fingerprint != self.fingerprint()
 
     def merged(self) -> Run:
         """One graph for the whole session. Runs can grow while this reads them
@@ -98,6 +131,8 @@ class Session:
                 for edge in list(run.edges):
                     if edge.src in graph.entities and edge.dst in graph.entities:
                         graph.link(graph.entities[edge.src], graph.entities[edge.dst], edge.rel)
+            # The same signing key across pages, or listed on an account analyzed.
+            keys.apply(graph, list(self.pages))
         return graph
 
     def contributions(self) -> list[dict]:
@@ -115,6 +150,7 @@ class Session:
                 out.append({"repo": page.name, "person": p.id,
                             "commits": p.attrs.get("commit_count"),
                             "timezones": p.attrs.get("timezones") or {},
+                            "activity": p.attrs.get("repo_activity"),
                             "roles": p.attrs.get("roles") or [],
                             "first_commit": p.attrs.get("first_commit"),
                             "last_commit": p.attrs.get("last_commit")})
@@ -168,6 +204,58 @@ class Session:
         finally:
             shutil.rmtree(out_dir, ignore_errors=True)
 
+    # ---- GitHub's commit search on an email, from the web view ----
+
+    def search_targets(self) -> dict[str, str]:
+        """Lowercased address -> address, for the emails of the accounts opened as
+        pages (where the search's results are shown), bot and example ones aside."""
+        targets = {}
+        for page in list(self.pages):
+            if page.kind not in ("user", "org"):
+                continue
+            run, owner = page.run, page_entity_id(page)
+            for edge in list(run.edges):
+                e = run.entities.get(edge.dst)
+                if (edge.src == owner and edge.rel == "email" and e is not None
+                        and not (e.attrs.get("bot") or e.attrs.get("example"))):
+                    targets[e.value.lower()] = e.value
+        return targets
+
+    def start_github_search(self, target: str, depth: str | None = None) -> Job:
+        """Search GitHub for the commits `target` authored, in the background, as
+        deep as `depth` says; raises LookupError or RuntimeError."""
+        if self.config is None:
+            raise RuntimeError("GitHub searches are not available in this run")
+        value = self.search_targets().get(target.strip().lower())
+        if value is None:
+            raise LookupError("not an email of an account opened in this session")
+        depth = depth or self.config.depth
+        if depth not in depths.DEPTHS:
+            raise LookupError("depth: fast, standard or deep")
+        key = value.lower()
+        with self.lock:
+            job = self.searches.get(key)
+            if job and job.state == "running":
+                return job
+            job = self.searches[key] = Job(value, deep=depth == "deep")
+        threading.Thread(target=self._github_search, args=(job, depth), daemon=True).start()
+        return job
+
+    def _github_search(self, job: Job, depth: str) -> None:
+        from .github import GitHubAPI
+        from .pivot.github_search import record_search, search_email
+
+        try:
+            # Searches wait for GitHub's limit (30 a minute) in the API client.
+            with GitHubAPI(self.config.github_token) as api:
+                pages = depths.for_api(depths.get(depth), api).search_pages
+                found = search_email(api, job.target, pages=pages)
+            with self.lock:
+                record_search(self.pivots, job.target, found)
+                job.found = len(found["repos"])
+                job.state = "done"
+        except Exception as exc:  # the thread must always end the job
+            job.state, job.error = "failed", str(exc) or exc.__class__.__name__
 
     # ---- analyses from the web view ----
 
@@ -175,8 +263,8 @@ class Session:
         """Accounts and repos seen in the session (lowercased -> as written): the
         only ones the web view may have analyzed."""
         accounts, repos = {}, {}
-        for page in list(self.pages):
-            for e in list(page.run.entities.values()):
+        for run in [p.run for p in list(self.pages)] + [self.pivots]:
+            for e in list(run.entities.values()):
                 login = e.attrs.get("login") if e.type is EntityType.PERSON else (
                     e.value if e.type in (EntityType.ORG, EntityType.USERNAME) else None)
                 if login and _LOGIN.match(login):
@@ -186,7 +274,7 @@ class Session:
         return accounts, repos
 
     def start_analysis(self, kind: str, target: str, parent: str | None,
-                       grep: str | None = None) -> Analysis:
+                       grep: str | None = None, depth: str | None = None) -> Analysis:
         """Analyze an account or a repo of the session in the background, as the
         terminal would, without its questions; raises LookupError or RuntimeError."""
         if self.config is None:
@@ -198,6 +286,9 @@ class Session:
         value = known.get(target.strip().lower())
         if value is None:
             raise LookupError(f"not a{'n account' if kind == 'account' else ' repo'} of this session")
+        depth = depth or self.config.depth
+        if depth not in depths.DEPTHS:
+            raise LookupError("depth: fast, standard or deep")
         if grep:
             problem = grep_problem(grep)
             if problem:
@@ -210,7 +301,8 @@ class Session:
             if job and job.state == "running":
                 return job
             job = self.analyses[key] = Analysis(kind, value, parent,
-                                                grep if kind == "repo" and grep else None)
+                                                grep if kind == "repo" and grep else None,
+                                                depth=depth)
         threading.Thread(target=self._analyze, args=(job,), daemon=True).start()
         return job
 
@@ -232,16 +324,34 @@ class Session:
         from .collect.user import analyze_user
         from .github import GitHubAPI
 
-        api = GitHubAPI(self.config.github_token)
-        profile = api.user(job.target)
-        if profile.get("type") == "Organization":
-            run = Run(target=job.target, kind="org")
-            name = analyze_org(run, job.target, api, max_repos=MAX_REPOS)
-            self.add("org", name, run, job.parent)
-        else:
-            run = Run(target=job.target, kind="user")
-            analyze_user(run, job.target, api, max_repos=MAX_REPOS, profile=profile)
-            self.add("user", run.meta["users"][-1], run, job.parent)
+        with GitHubAPI(self.config.github_token) as api:
+            profile = api.user(job.target)
+            if profile.get("type") == "Organization":
+                run = Run(target=job.target, kind="org")
+                name = analyze_org(run, job.target, api, depth=depths.get(job.depth))
+                self.add("org", name, run, job.parent)
+            else:
+                run = Run(target=job.target, kind="user")
+                analyze_user(run, job.target, api, profile=profile,
+                             depth=depths.get(job.depth),
+                             trufflehog=external.TOOLS["trufflehog"].path(),
+                             gitleaks=external.TOOLS["gitleaks"].path(),
+                             emails=self.emails_of(job.target))
+                self.add("user", run.meta["users"][-1], run, job.parent)
+
+    def emails_of(self, login: str) -> list[str]:
+        """The addresses the session already ties to an account: its commits in
+        the repos analyzed, its noreply address."""
+        low = login.lower()
+        found: set[str] = set()
+        for page in list(self.pages):
+            run = page.run
+            ids = {e.id for e in list(run.entities.values())
+                   if e.type is EntityType.PERSON and (e.attrs.get("login") or "").lower() == low}
+            for edge in list(run.edges):
+                if edge.src in ids and edge.rel == "email" and edge.dst in run.entities:
+                    found.add(run.entities[edge.dst].value)
+        return sorted(found)
 
     def _analyze_repo(self, job: Analysis) -> None:
         """As `gitint repo`: a light clone (no secret scan) for a repo over the size
@@ -252,28 +362,33 @@ class Session:
         from .scan.secrets import scan_secrets
 
         cfg = self.config
-        api = GitHubAPI(cfg.github_token)
-        ref = parse_repo_url(job.target)
-        meta = api.repo(ref)
-        if meta.get("message") == "Not Found":
-            raise LookupError(f"repository not found: {ref.full}")
-        light = (meta.get("size") or 0) / 1024 > cfg.large_repo_mb
-        run = Run(target=ref.full, kind="repo")
-        clone = clone_repo(ref, cfg.cache_dir, light=light,
-                           include_pr_refs=count_pr_refs(ref) <= PR_REFS_LIMIT)
-        try:
-            analyze_repo(run, ref, clone, api, grep_patterns=[job.grep] if job.grep else None)
-            th, gl = external.TOOLS["trufflehog"].path(), external.TOOLS["gitleaks"].path()
-            if light:
-                run.meta["secrets_skipped"] = "light clone"
-            elif not (th or gl):
-                run.meta["secrets_skipped"] = "TruffleHog and Gitleaks unavailable"
-            else:
-                scan_secrets(run, clone.path, ref.full, th, gl)
-                run.meta["secrets_scanned"] = True
-        finally:
-            remove_clone(clone.path)
-        self.add("repo", ref.full, run, job.parent)
+        with GitHubAPI(cfg.github_token) as api:
+            ref = parse_repo_url(job.target)
+            meta = api.repo(ref)
+            if meta.get("message") == "Not Found":
+                raise LookupError(f"repository not found: {ref.full}")
+            light = (meta.get("size") or 0) / 1024 > cfg.large_repo_mb
+            run = Run(target=ref.full, kind="repo")
+            prs = count_pr_refs(ref)
+            clone = clone_repo(ref, cfg.cache_dir, light=light,
+                               include_pr_refs=prs <= PR_REFS_LIMIT)
+            if prs > PR_REFS_LIMIT:
+                run.limit(f"{prs:,} pull requests left out (over {PR_REFS_LIMIT:,}: "
+                          f"gitint repo asks)")
+            try:
+                analyze_repo(run, ref, clone, api, grep_patterns=[job.grep] if job.grep else None,
+                             repo_meta=meta, depth=depths.get(job.depth))
+                th, gl = external.TOOLS["trufflehog"].path(), external.TOOLS["gitleaks"].path()
+                if light:
+                    run.meta["secrets_skipped"] = "light clone"
+                elif not (th or gl):
+                    run.meta["secrets_skipped"] = "TruffleHog and Gitleaks unavailable"
+                else:
+                    scan_secrets(run, clone.path, ref.full, th, gl)
+                    run.meta["secrets_scanned"] = True
+            finally:
+                remove_clone(clone.path)
+            self.add("repo", ref.full, run, job.parent)
 
 
 def grep_problem(pattern: str) -> str | None:

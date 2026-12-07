@@ -7,6 +7,9 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  FileCode,
+  GitCommitHorizontal,
+  Info,
   KeyRound,
   Layers,
   LoaderCircle,
@@ -23,6 +26,7 @@ import {
 } from "lucide-react"
 import type {
   Account,
+  Activity,
   Card,
   ConsensusCard,
   FrameCard,
@@ -31,21 +35,26 @@ import type {
   ListItem,
   OrgCard,
   PersonCard,
+  ProfileLink,
   RepoCard,
+  SearchSection,
+  SignKey,
   SecretsCard,
   Target,
   Work,
 } from "./model"
-import { arcs, CARD_WIDTH, FRAME_HEADER, wideHead, type Arc } from "./layout"
+import { CARD_WIDTH, FRAME_HEADER, wideHead } from "./layout"
 import { fmt } from "./model"
 import { outline, register, unregister } from "./membrane"
-import { ConsensusMark } from "./icons"
+import { ConsensusMark, ForkMark, GitHubMark } from "./icons"
 import type { SearchDepth } from "./api"
 
 export interface CardActions {
   /** Looks an email or username up; `mode` overrides the depth picked in Search tools. */
   consensus: (target: string, mode?: SearchDepth) => void
   consensusReady: boolean
+  /** Searches GitHub for the commits each of these emails authored. */
+  githubSearch: (targets: string[]) => void
   /** Starts GitInt's analysis of an account or repo; its page hangs from `from`. */
   analyze: (target: Target, from: string | null) => void
   analyzeReady: boolean
@@ -195,6 +204,90 @@ function Facts({ facts }: { facts: [string, string][] }) {
   )
 }
 
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+const LEVELS = ["bg-ink/[0.05]", "bg-fg/[0.18]", "bg-fg/[0.36]", "bg-fg/[0.56]", "bg-fg/[0.76]", "bg-fg/[0.95]"]
+
+/** When it commits: a week of hours, darker for more commits, in its own local time. */
+function Heatmap({ activity }: { activity: Activity }) {
+  const max = Math.max(1, ...activity.grid.flat())
+  // Square root: a few busy hours don't wash the rest out.
+  const level = (n: number) => (n ? 1 + Math.min(4, Math.floor(Math.sqrt(n / max) * 4.999)) : 0)
+  const what =
+    activity.from === "account"
+      ? "their latest public commits, in each commit's local time"
+      : "their commits in the repos analyzed, in each commit's local time"
+  return (
+    <div className="border-t border-line px-3.5 py-2.5">
+      <div
+        className="mb-1.5 w-fit text-caption font-medium tracking-wide text-fg-subtle uppercase"
+        title={`Commits by weekday and hour: ${fmt(activity.commits)} of ${what}`}
+      >
+        Activity
+      </div>
+      <div className="grid grid-cols-[auto_1fr] items-center gap-x-1.5" role="img" aria-label={`Commit hours: ${what}`}>
+        {activity.grid.map((hours, d) => (
+          <div key={d} className="contents">
+            <span className="text-[0.6rem] leading-none text-fg-subtle" aria-hidden="true">
+              {DAYS[d][0]}
+            </span>
+            <div className="grid grid-cols-24 gap-[1.5px] py-[0.75px]">
+              {hours.map((n, h) => (
+                <span
+                  key={h}
+                  title={`${DAYS[d]} ${String(h).padStart(2, "0")}:00 · ${n} commit${n === 1 ? "" : "s"}`}
+                  className={`aspect-square rounded-[2px] ${LEVELS[level(n)]}`}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+        <span />
+        <div className="mt-1 grid grid-cols-4 text-[0.6rem] leading-none text-fg-subtle tabular" aria-hidden="true">
+          {[0, 6, 12, 18].map((h) => (
+            <span key={h}>{String(h).padStart(2, "0")}h</span>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const ORIGIN: Record<string, string> = {
+  profile: "listed on their GitHub profile",
+  bio: "linked from their bio",
+  README: "linked from their profile README",
+}
+
+/** Their other accounts, each opening in a new tab; where it was found, when not on the profile itself. */
+function Links({ links }: { links: ProfileLink[] }) {
+  if (!links.length) return null
+  return (
+    <Section label="Links" count={links.length}>
+      <ul className="-mx-1.5">
+        {links.map((l) => {
+          const where = l.from.map((f) => ORIGIN[f] ?? f).join(", ")
+          return (
+            <li key={l.url}>
+              <a
+                href={l.url}
+                target="_blank"
+                rel="noreferrer noopener"
+                title={`${l.url} — ${where}`}
+                className="group/link press nodrag flex h-7 items-center gap-2 rounded-lg px-1.5 hover:bg-hover"
+              >
+                <span className="shrink-0 font-medium text-fg">{l.site}</span>
+                <span className="min-w-0 truncate text-caption text-fg-subtle">{l.handle}</span>
+                {l.from.includes("profile") ? null : <Chip>{l.from.includes("README") ? "README" : l.from[0]}</Chip>}
+                <ArrowUpRight aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-fg-subtle group-hover/link:text-fg" strokeWidth={1.75} />
+              </a>
+            </li>
+          )
+        })}
+      </ul>
+    </Section>
+  )
+}
+
 // ---- GitInt's own analysis, started from a card ----
 
 function AnalyzeButton({ target, from, work, actions }: { target: Target; from: string | null; work: Work | null; actions: CardActions }) {
@@ -270,10 +363,47 @@ function ConsensusButton({ ident, actions }: { ident: Ident; actions: CardAction
   )
 }
 
+/**
+ * GitHub's commit search on an email its account's analysis left out (it only
+ * searches the first few). Next to the Consensus button its mark alone, named
+ * on hover; alone (a noreply address), with its name. Gone once it has run:
+ * its results are in the Repositories card.
+ */
+function GitHubSearchButton({ ident, actions, compact }: { ident: Ident; actions: CardActions; compact: boolean }) {
+  const failed = !ident.searching && ident.searchJob?.state === "failed"
+  const label = ident.searching
+    ? `Searching GitHub for commits by ${ident.value}…`
+    : failed
+      ? `GitHub search failed: ${ident.searchJob?.error || "unknown error"}. Click to try again.`
+      : `Not searched with the analysis: search GitHub for the commits by ${ident.value}, the repos it was used in and its accounts`
+  return (
+    <button
+      type="button"
+      disabled={ident.searching}
+      onClick={() => actions.githubSearch([ident.value])}
+      aria-label={label}
+      title={label}
+      className={`press nodrag inline-flex h-6 shrink-0 items-center justify-center gap-1.5 rounded-md text-caption font-medium disabled:cursor-default ${
+        compact ? "w-6" : "px-2"
+      } ${failed || ident.searching ? "text-fg-subtle hover:bg-hover hover:text-fg" : "bg-ink/[0.08] text-fg hover:bg-ink/[0.14]"}`}
+    >
+      {ident.searching ? (
+        <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin-slow" strokeWidth={2} />
+      ) : failed ? (
+        <RotateCw aria-hidden="true" className="size-3.5 text-danger" strokeWidth={2} />
+      ) : (
+        <GitHubMark className="size-3.5" />
+      )}
+      {compact ? null : ident.searching ? "Searching…" : "Commits"}
+    </button>
+  )
+}
+
 function IdentRow({ ident, actions }: { ident: Ident; actions: CardActions }) {
   const shown = ident.kind === "username" ? `@${ident.value}` : ident.value
   const found = ident.accounts.length
-  const status = ident.running ? null : found ? `${found} found` : ident.job?.state === "failed" ? "Consensus failed" : ident.ran || ident.job ? "nothing found" : null
+  const consensus = ident.running ? null : found ? `${found} found` : ident.job?.state === "failed" ? "Consensus failed" : ident.ran || ident.job ? "nothing found" : null
+  const status = [ident.former ? "former login" : null, consensus].filter(Boolean).join(" · ") || null
   return (
     <li className="relative py-1">
       <div className="flex items-center gap-2">
@@ -284,13 +414,38 @@ function IdentRow({ ident, actions }: { ident: Ident; actions: CardActions }) {
           >
             {shown}
           </div>
-          {status ? <div className={`truncate text-caption ${found ? "text-fg-muted" : "text-fg-subtle"}`}>{status}</div> : null}
+          {status ? (
+            <div
+              className={`truncate text-caption ${found ? "text-fg-muted" : "text-fg-subtle"}`}
+              title={ident.former ? `A login this account had before: its own noreply address still says @${ident.value}` : undefined}
+            >
+              {status}
+            </div>
+          ) : null}
         </div>
+        {ident.searchable ? <GitHubSearchButton ident={ident} actions={actions} compact={ident.pivotable} /> : null}
         {ident.pivotable ? <ConsensusButton ident={ident} actions={actions} /> : null}
       </div>
       {/* Where the link to this row's Consensus card starts: on the card's edge. */}
       <Handle type="source" id={`ident:${ident.id}`} position={Position.Right} isConnectable={false} style={{ right: -14 }} />
     </li>
+  )
+}
+
+/** Under the emails: GitHub's commit search on all those not searched yet, at once. */
+function SearchOthers({ emails, actions }: { emails: Ident[]; actions: CardActions }) {
+  const left = emails.filter((i) => i.searchable && !i.searching)
+  if (left.length < 2) return null
+  return (
+    <button
+      type="button"
+      onClick={() => actions.githubSearch(left.map((i) => i.value))}
+      title={`Search GitHub for the commits of ${left.map((i) => i.value).join(", ")}. GitHub allows 30 searches a minute: past that, they wait.`}
+      className="press nodrag mt-1 inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-caption text-fg-muted hover:bg-hover hover:text-fg"
+    >
+      <GitHubMark className="size-3.5" />
+      Search the commits of the {left.length} not searched
+    </button>
   )
 }
 
@@ -313,6 +468,7 @@ function Idents({ usernames, emails, actions }: { usernames: Ident[]; emails: Id
               <IdentRow key={i.id} ident={i} actions={actions} />
             ))}
           </ul>
+          <SearchOthers emails={emails} actions={actions} />
         </Section>
       ) : null}
     </>
@@ -333,12 +489,14 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
         url={card.url}
         badge={card.analyzed ? <AnalyzedMark /> : null}
         action={
-          card.login && !card.analyzed ? (
+          card.login && !card.analyzed && !card.gone ? (
             <AnalyzeButton target={{ kind: "account", value: card.login }} from={card.from} work={card.analysis} actions={actions} />
           ) : null
         }
       />
       <Failed work={card.analysis} />
+      {card.sameKeyAs.length ? <SameKey others={card.sameKeyAs} actions={actions} /> : null}
+      {card.keyOf.length ? <KeyOf accounts={card.keyOf} actions={actions} /> : null}
       {card.bio ? <Blurb text={card.bio} /> : null}
       {roles.length || c ? (
         <div className="flex flex-wrap gap-1 px-3.5 pb-3">
@@ -347,36 +505,97 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
               {r}
             </Chip>
           ))}
-          {card.contributions.map((x) => (
+          {/* "merges only" or "named in commits" says it already: no "0 commits". */}
+          {card.contributions.filter((x) => x.commits || !x.roles.length).map((x) => (
             <Chip key={x.repo} title={`${x.repo}: ${x.first?.slice(0, 10) ?? "?"} → ${x.last?.slice(0, 10) ?? "?"}`}>
               <span className="tabular">{fmt(x.commits)}</span> commit{x.commits === 1 ? "" : "s"}
               {card.contributions.length > 1 ? <span className="text-fg-subtle">· {x.repo.split("/")[1]}</span> : null}
             </Chip>
           ))}
           {c?.timezone ? <Chip title="Commit timezone (share of commits)">{c.timezone}</Chip> : null}
+          {card.keys.slice(0, 2).map((k) => (
+            <Chip key={k.id} tone={k.onProfile ? "strong" : "default"} title={keyTitle(k, card.login)}>
+              <KeyRound aria-hidden="true" className="size-3" strokeWidth={2} />
+              <span className="font-mono text-[0.68rem]">{k.short}</span>
+            </Chip>
+          ))}
+          {card.keys.length > 2 ? (
+            <Chip title={card.keys.slice(2).map((k) => keyTitle(k, card.login)).join("\n")}>+{card.keys.length - 2}</Chip>
+          ) : null}
         </div>
       ) : null}
       <Facts facts={card.facts} />
+      {card.activity ? <Heatmap activity={card.activity} /> : null}
+      <Links links={card.links} />
       {card.orgs.length ? (
         <Section label="Organizations" count={card.orgs.length}>
-          <div className="flex flex-wrap gap-1">
+          <ul className="-mx-1.5">
             {card.orgs.map((o) => (
-              <a
-                key={o}
-                href={`https://github.com/${o}`}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="press nodrag inline-flex h-5 items-center rounded-md bg-ink/[0.06] px-1.5 text-caption font-medium text-fg-muted hover:bg-ink/[0.12] hover:text-fg"
-              >
-                {o}
-              </a>
+              <RepoRow key={o.key} item={o} from={card.login ?? card.from} actions={actions} />
             ))}
-          </div>
+          </ul>
         </Section>
       ) : null}
       <Idents usernames={card.usernames} emails={card.emails} actions={actions} />
     </Shell>
   )
+}
+
+/** Other GitHub accounts signing with one of its keys: most likely one person behind both. */
+function SameKey({ others, actions }: { others: PersonCard["sameKeyAs"]; actions: CardActions }) {
+  return (
+    <div className="mx-3.5 mb-3 flex gap-2 rounded-lg bg-danger-soft px-2.5 py-2 text-caption text-danger" role="note">
+      <KeyRound aria-hidden="true" className="mt-px size-3.5 shrink-0" strokeWidth={2} />
+      <div className="min-w-0 flex-1">
+        {others.map((o) => (
+          <div
+            key={o.label}
+            className="truncate"
+            title={`Same signing key (${o.key}) as ${o.login ? `@${o.login}` : o.label}: most likely the same person behind both accounts`}
+          >
+            Same signing key as{" "}
+            <button
+              type="button"
+              onClick={() => actions.focus([`person:${o.label.toLowerCase()}`])}
+              className="nodrag font-semibold underline-offset-2 hover:underline"
+            >
+              {o.login ? `@${o.login}` : o.label}
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** An identity with no account signing with a key an analyzed account lists: most likely theirs. */
+function KeyOf({ accounts, actions }: { accounts: PersonCard["keyOf"]; actions: CardActions }) {
+  return (
+    <div className="mx-3.5 mb-3 flex gap-2 rounded-lg bg-ink/[0.05] px-2.5 py-2 text-caption text-fg-muted" role="note">
+      <KeyRound aria-hidden="true" className="mt-px size-3.5 shrink-0" strokeWidth={2} />
+      <div className="min-w-0 flex-1">
+        {accounts.map((o) => (
+          <div key={o.login} className="truncate" title={`Signs with key ${o.key}, listed on @${o.login}'s GitHub profile: most likely @${o.login}`}>
+            Signs with{" "}
+            <button
+              type="button"
+              onClick={() => actions.focus([`person:${o.login.toLowerCase()}`])}
+              className="nodrag font-semibold text-fg underline-offset-2 hover:underline"
+            >
+              @{o.login}
+            </button>
+            's profile key
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function keyTitle(k: SignKey, login: string | null): string {
+  const what = `${fmt(k.commits)} commit${k.commits === 1 ? "" : "s"} signed with ${k.kind === "gpg" ? "GPG key" : "SSH key"} ${k.id}`
+  if (!k.onProfile) return what
+  return `${what}, listed on ${k.onProfile.toLowerCase() === (login ?? "").toLowerCase() ? "their" : `@${k.onProfile}'s`} GitHub profile`
 }
 
 function AnalyzedMark() {
@@ -405,6 +624,7 @@ function Org({ card, actions }: { card: OrgCard; actions: CardActions }) {
       <Failed work={card.analysis} />
       {card.description ? <Blurb text={card.description} /> : null}
       <Facts facts={card.facts} />
+      <Links links={card.links} />
       <Idents usernames={card.usernames} emails={card.emails} actions={actions} />
     </Shell>
   )
@@ -464,14 +684,14 @@ function ScanSection({ scan }: { scan: RepoCard["scan"] }) {
   )
 }
 
-const LIST_ICONS = { followers: Users, following: Users, members: Users, repos: BookMarked }
+const LIST_ICONS = { followers: Users, following: Users, members: Users, repos: BookMarked, gists: FileCode }
 
 function List({ card, actions }: { card: ListCard; actions: CardActions }) {
   const [open, setOpen] = useState(false)
   // Clicking an item picks it: what can be done with it shows at the bottom.
   const [picked, setPicked] = useState<string | null>(null)
   const Icon = LIST_ICONS[card.icon]
-  const limit = card.icon === "repos" ? 8 : 12
+  const limit = card.icon === "repos" || card.icon === "gists" ? 8 : 12
   const items = open ? card.items : card.items.slice(0, limit)
   const chosen = card.items.find((i) => i.key === picked) ?? null
   const pick = (key: string) => setPicked((k) => (k === key ? null : key))
@@ -483,12 +703,20 @@ function List({ card, actions }: { card: ListCard; actions: CardActions }) {
         <span className="tabular text-fg-subtle">{fmt(card.total)}</span>
         {card.note ? <span className="ml-auto text-caption text-fg-subtle">{card.note}</span> : null}
       </div>
-      {card.icon === "repos" ? (
+      {card.icon === "gists" ? (
         <ul className="px-2 pb-2">
           {items.map((i) => (
-            <RepoRow key={i.key} item={i} from={card.from} actions={actions} />
+            <GistRow key={i.key} item={i} />
           ))}
         </ul>
+      ) : card.icon === "repos" ? (
+        items.length ? (
+          <ul className="px-2 pb-2">
+            {items.map((i) => (
+              <RepoRow key={i.key} item={i} from={card.from} actions={actions} />
+            ))}
+          </ul>
+        ) : null
       ) : (
         <div className="flex flex-wrap gap-1 px-3.5 pb-3">
           {items.map((i) => (
@@ -514,25 +742,115 @@ function List({ card, actions }: { card: ListCard; actions: CardActions }) {
         </div>
       )}
       {card.items.length > limit ? <MoreButton open={open} hidden={card.items.length - limit} onClick={() => setOpen((v) => !v)} /> : null}
+      {(card.sections ?? []).map((s) => (
+        <SearchSectionView key={s.key} section={s} from={card.from} actions={actions} />
+      ))}
       {chosen ? <ItemBar item={chosen} from={card.from} actions={actions} /> : null}
     </Shell>
   )
 }
 
+/** A gist: its description (or first file), last update, secrets found in it; opens on GitHub. */
+function GistRow({ item }: { item: ListItem }) {
+  return (
+    <li>
+      <a
+        href={item.url ?? undefined}
+        target="_blank"
+        rel="noreferrer noopener"
+        title={[item.label, item.detail].filter(Boolean).join("\n")}
+        className="group/link press nodrag flex h-8 items-center gap-2 rounded-lg px-1.5 hover:bg-hover"
+      >
+        <span className="min-w-0 truncate text-fg-muted group-hover/link:text-fg">{item.label}</span>
+        {item.tag ? (
+          <Chip tone="danger" title={item.tag.title}>
+            {item.tag.label}
+          </Chip>
+        ) : null}
+        <span className="tabular ml-auto shrink-0 text-caption text-fg-subtle group-hover/link:hidden">{item.pushed}</span>
+        <ArrowUpRight aria-hidden="true" className="ml-auto hidden size-3.5 shrink-0 text-fg group-hover/link:block" strokeWidth={1.75} />
+      </a>
+    </li>
+  )
+}
+
+/** What GitHub's commit search found for one of the owner's emails: the repos it committed to beyond their own. */
+function SearchSectionView({ section: s, from, actions }: { section: SearchSection; from: string; actions: CardActions }) {
+  const [open, setOpen] = useState(false)
+  const limit = 6
+  const repos = open ? s.repos : s.repos.slice(0, limit)
+  const empty = !s.repos.length && !s.accounts.length
+  const info = [
+    "From GitHub's commit search on this address.",
+    s.own ? `${s.own} of their own repos above carry its commit count.` : null,
+    s.note ? `${s.note}.` : null,
+  ]
+    .filter(Boolean)
+    .join(" ")
+  return (
+    <div className="border-t border-line">
+      <div className="px-3.5 pt-2.5 pb-1.5">
+        <div className="flex items-center gap-1.5 text-caption">
+          <GitHubMark className="size-3.5 shrink-0 text-fg-subtle" />
+          <span className="shrink-0 text-fg-subtle">Commits by</span>
+          <span className="nodrag min-w-0 cursor-text truncate font-mono text-[0.74rem] text-fg-muted select-text" title={s.email}>
+            {s.email}
+          </span>
+          <span
+            className="ml-auto grid size-5 shrink-0 place-items-center rounded-full text-fg-subtle hover:text-fg"
+            title={info}
+            aria-label={info}
+            role="img"
+          >
+            <Info aria-hidden="true" className="size-3.5" strokeWidth={2} />
+          </span>
+        </div>
+        {empty ? <div className="mt-0.5 text-caption text-fg-subtle">{s.own ? "Only in their repos above" : "No commit found"}</div> : null}
+      </div>
+      {s.accounts.length ? (
+        <ul className="px-2 pb-1">
+          {s.accounts.map((a) => (
+            <RepoRow key={a.key} item={a} from={from || null} actions={actions} />
+          ))}
+        </ul>
+      ) : null}
+      {repos.length ? (
+        <ul className="px-2 pb-2">
+          {repos.map((r) => (
+            <RepoRow key={r.key} item={r} from={from || null} actions={actions} />
+          ))}
+        </ul>
+      ) : (
+        <div className="pb-1" />
+      )}
+      {s.repos.length > limit ? <MoreButton open={open} hidden={s.repos.length - limit} onClick={() => setOpen((v) => !v)} /> : null}
+    </div>
+  )
+}
+
 /**
- * A repo of the list. Its language and stars give way, on hover or keyboard
- * focus, to what can be done with it: analyze it (or show its card), open it on GitHub.
+ * A repo of a list, or an organization of a user. What it shows gives way, on
+ * hover or keyboard focus, to what can be done with it: analyze it (or show its
+ * card), open it on GitHub.
  */
-function RepoRow({ item, from, actions }: { item: ListItem; from: string; actions: CardActions }) {
+function RepoRow({ item, from, actions }: { item: ListItem; from: string | null; actions: CardActions }) {
   const low = item.target.value.toLowerCase()
+  const cardIds = item.target.kind === "repo" ? [`repo:${low}`] : [`org:${low}`, `person:${low}`]
   const running = item.analysis?.state === "running"
   const inGraph = item.opened || running
   return (
     <li className="group flex h-8 items-center gap-2 rounded-lg px-1.5 hover:bg-hover focus-within:bg-hover">
-      <span className={`truncate ${item.opened ? "text-fg" : "text-fg-muted"}`} title={item.target.value}>
+      {item.avatar ? <img src={item.avatar} alt="" loading="lazy" className="size-5 shrink-0 rounded-[5px] bg-surface" /> : null}
+      {item.fork ? (
+        <span title="Fork" className="-mr-0.5 inline-flex shrink-0">
+          <ForkMark className="size-3.5 text-fg-subtle" />
+        </span>
+      ) : null}
+      <span className={`min-w-0 truncate ${item.opened ? "text-fg" : "text-fg-muted"}`} title={item.target.value}>
         {item.label}
       </span>
-      {item.tag ? <Chip>{item.tag}</Chip> : null}
+      {item.pushed ? <Chip title="Last push">{item.pushed}</Chip> : null}
+      {item.tag ? <Chip title={item.tag.title}>{item.tag.label}</Chip> : null}
       {item.opened ? <Chip tone="strong">analyzed</Chip> : null}
       {running ? (
         <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-caption text-fg-muted" role="status">
@@ -540,7 +858,13 @@ function RepoRow({ item, from, actions }: { item: ListItem; from: string; action
           Analyzing…
         </span>
       ) : (
-        <span className="ml-auto shrink-0 text-caption whitespace-nowrap text-fg-subtle group-focus-within:hidden group-hover:hidden">
+        <span className="ml-auto inline-flex shrink-0 items-center gap-2 text-caption whitespace-nowrap text-fg-subtle group-focus-within:hidden group-hover:hidden">
+          {item.commits ? (
+            <span title={item.commits.title} className="tabular inline-flex items-center gap-0.5 text-fg-muted">
+              <GitCommitHorizontal aria-hidden="true" className="size-3.5" strokeWidth={2} />
+              {fmt(item.commits.n)}
+            </span>
+          ) : null}
           {item.detail}
         </span>
       )}
@@ -548,7 +872,7 @@ function RepoRow({ item, from, actions }: { item: ListItem; from: string; action
         {inGraph ? (
           <button
             type="button"
-            onClick={() => actions.focus([`repo:${low}`])}
+            onClick={() => actions.focus(cardIds)}
             className="press nodrag inline-flex h-6 items-center rounded-md px-2 text-caption font-medium text-fg-muted hover:bg-ink/[0.08] hover:text-fg"
           >
             Show card
@@ -617,7 +941,7 @@ function Secrets({ card }: { card: SecretsCard }) {
     <Shell tone="danger">
       <div className="flex items-center gap-2 px-3.5 pt-3 pb-2">
         <KeyRound aria-hidden="true" className="size-4 text-danger" strokeWidth={1.75} />
-        <span className="font-semibold text-fg">Secrets</span>
+        <span className="font-semibold text-fg">{card.title}</span>
         <span className="tabular text-fg-subtle">
           {card.groups.length} distinct · {fmt(card.findings)} finding{card.findings === 1 ? "" : "s"}
         </span>
@@ -652,39 +976,14 @@ function Frame({ card, actions, width, height }: { card: FrameCard; actions: Car
   const path = useRef<SVGPathElement>(null)
   useLayoutEffect(() => {
     const el = path.current
-    if (el && width && height && !card.round) register(card.id, el, width, height)
-  }, [card.id, card.round, width, height])
+    if (el && width && height) register(card.id, el, width, height)
+  }, [card.id, width, height])
   useEffect(() => {
     const el = path.current
     return () => {
       if (el) unregister(card.id, el)
     }
   }, [card.id])
-  const arc = card.round ? arcs.get(card.id) : undefined
-  if (card.round) {
-    // Rings: an arc of the ring, its header at one end, its cards along it (see arcFill in layout.ts).
-    // Its box may change size before the layout does (on its way in): the arc stretches to it.
-    if (!arc) return <div style={{ width, height }} className="frame arc" />
-    const sx = width / arc.width
-    const sy = height / arc.height
-    return (
-      <div style={{ width, height }} className="frame arc">
-        <svg aria-hidden="true" className="membrane pointer-events-none absolute inset-0 -z-10 overflow-visible" width={width} height={height}>
-          <path d={arcPath(arc, sx, sy)} />
-        </svg>
-        <Handles />
-        <div
-          style={{ left: arc.head.x * sx, top: arc.head.y * sy, width: arc.head.width, height: FRAME_HEADER }}
-          className="absolute flex flex-col items-center justify-center"
-        >
-          <FrameHeader card={card} actions={actions} round />
-          {card.matches === 0 ? (
-            <p className="absolute top-full w-max max-w-[300px] text-center text-caption text-pretty text-fg-subtle">No contributor matches “{card.query.trim()}”.</p>
-          ) : null}
-        </div>
-      </div>
-    )
-  }
   return (
     <div style={{ width, height }} className="frame rounded-[18px]">
       {/* The outline gives when a card leaves: see membrane.ts. */}
@@ -702,47 +1001,18 @@ function Frame({ card, actions, width, height }: { card: FrameCard; actions: Car
   )
 }
 
-/** An arc's outline: along the outside, back along the inside, its corners rounded. */
-function arcPath(a: Arc, sx: number, sy: number) {
-  const k = Math.min(ARC_CORNER, (a.outer - a.inner) / 2, (a.inner * (a.to - a.from)) / 2)
-  const pt = (rho: number, t: number) => `${(a.cx + rho * Math.cos(t)) * sx} ${(a.cy + rho * Math.sin(t)) * sy}`
-  const large = a.to - a.from > Math.PI ? 1 : 0
-  const o = k / a.outer
-  const i = k / a.inner
-  return [
-    `M ${pt(a.outer, a.from + o)}`,
-    `A ${a.outer * sx} ${a.outer * sy} 0 ${large} 1 ${pt(a.outer, a.to - o)}`,
-    `Q ${pt(a.outer, a.to)} ${pt(a.outer - k, a.to)}`,
-    `L ${pt(a.inner + k, a.to)}`,
-    `Q ${pt(a.inner, a.to)} ${pt(a.inner, a.to - i)}`,
-    `A ${a.inner * sx} ${a.inner * sy} 0 ${large} 0 ${pt(a.inner, a.from + i)}`,
-    `Q ${pt(a.inner, a.from)} ${pt(a.inner + k, a.from)}`,
-    `L ${pt(a.outer - k, a.from)}`,
-    `Q ${pt(a.outer, a.from)} ${pt(a.outer, a.from + o)}`,
-    "Z",
-  ].join(" ")
-}
-
-/**
- * How round an arc's corners are. A corner is a parabola from k along one edge to k along the
- * other: it cuts k / 4 into the corner, short of the cards, at least ARC_PAD (28) in from both edges.
- */
-const ARC_CORNER = 100
-
 /** A grid's title and count, its filter past six cards, its pages when it has more than one. */
-function FrameHeader({ card, actions, round }: { card: FrameCard; actions: CardActions; round?: boolean }) {
+function FrameHeader({ card, actions }: { card: FrameCard; actions: CardActions }) {
   const paged = card.pages > 1
   const filtered = card.query.trim() !== ""
   return (
-    <div className={`flex w-full items-center gap-2 ${round ? "justify-center" : ""}`}>
+    <div className="flex w-full items-center gap-2">
       <Users aria-hidden="true" className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
       <span className="font-semibold text-fg">{card.title}</span>
       <span className="tabular text-fg-subtle">{filtered ? `${fmt(card.matches)} of ${fmt(card.total)}` : fmt(card.total)}</span>
       {wideHead(card.total) ? (
         <label
-          className={`nodrag flex h-7 items-center gap-1.5 rounded-lg bg-ink/[0.05] px-2 text-fg-subtle focus-within:bg-ink/[0.08] focus-within:text-fg-muted ${
-            round ? "ml-2 w-44" : "ml-auto w-48"
-          }`}
+          className="nodrag ml-auto flex h-7 w-48 items-center gap-1.5 rounded-lg bg-ink/[0.05] px-2 text-fg-subtle focus-within:bg-ink/[0.08] focus-within:text-fg-muted"
         >
           <Search aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={2} />
           <input

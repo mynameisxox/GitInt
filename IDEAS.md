@@ -28,6 +28,18 @@ runs. To revisit later: an opt-in way to keep a session and reopen it in the gra
 - More pivot tools beyond Consensus (holehe, maigret, sherlock...).
 - Gravatar hash → avatar/profile lookup per email.
 
+## Following a session over time
+
+Reopen a save and see what changed since: new repos, emails, members, secrets.
+Held back: on a big investigation, querying everything again is heavy on time
+and on the API. If it comes back, only what the page shows (no clones), and
+started by hand, page by page.
+
+## Signing keys
+
+Identities merged on a shared key can't be pulled apart from the graph yet:
+pulling one out of the card, as a contributor out of a grid, would undo it.
+
 ## Pivoting
 
 - Group / filter non-human commit identities (AI agents like

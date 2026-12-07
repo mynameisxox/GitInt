@@ -7,24 +7,52 @@ from pathlib import Path
 
 from ..github.links import source_url
 from ..models import EntityType, Run, Source
+from ..parallel import Background
 
 
 def scan_secrets(run: Run, repo_path: Path, repo_value: str,
                  trufflehog: str | None, gitleaks: str | None,
-                 verify: bool = False, on_step=None) -> int:
+                 verify: bool = False, on_step=None, entity=None, link=source_url) -> int:
+    """Secrets anywhere in a bare clone's history, each linked to `entity` (by
+    default the repo `repo_value`), its source page given by `link`."""
     def step(msg: str) -> None:
         if on_step:
             on_step(msg)
 
     found = 0
-    repo_entity = run.entities.get(f"repo:{repo_value.lower()}")
-    if trufflehog:
-        step("trufflehog" + (" (verifying keys against providers, slower)"
-                             if verify else "") + "…")
-        found += _trufflehog(run, repo_path, repo_entity, repo_value, trufflehog, verify)
-    if gitleaks:
-        step("gitleaks…")
-        found += _gitleaks(run, repo_path, repo_entity, repo_value, gitleaks)
+    repo_entity = entity or run.entities.get(f"repo:{repo_value.lower()}")
+    # TruffleHog keeps about one core busy: Gitleaks runs beside it. Their
+    # findings are recorded in the same order as before, TruffleHog's first.
+    with Background(2 if trufflehog and gitleaks else 1) as bg:
+        gitleaks_output = bg.submit(_gitleaks_output, repo_path, gitleaks) if gitleaks else None
+        if trufflehog:
+            step("trufflehog" + (" (verifying keys against providers, slower)"
+                                 if verify else "") + "…")
+            found += _trufflehog(run, repo_path, repo_entity, repo_value, trufflehog, verify, link)
+        if gitleaks_output:
+            step("gitleaks…")
+            found += _record_gitleaks(run, gitleaks_output(), repo_entity, repo_value, link)
+    return found
+
+
+def tool_outputs(repo_path: Path, trufflehog: str | None, gitleaks: str | None,
+                 verify: bool = False) -> tuple[str | None, str | None]:
+    """Run the scanners on a clone without touching any Run: what each printed,
+    None for a tool not given. Thread-safe; record them with `record_outputs`."""
+    return (_trufflehog_output(repo_path, trufflehog, verify) if trufflehog else None,
+            _gitleaks_output(repo_path, gitleaks) if gitleaks else None)
+
+
+def record_outputs(run: Run, outputs: tuple[str | None, str | None], repo_value: str,
+                   verify: bool = False, entity=None, link=source_url) -> int:
+    """`scan_secrets` with the scanners already run (see `tool_outputs`)."""
+    th, gl = outputs
+    repo_entity = entity or run.entities.get(f"repo:{repo_value.lower()}")
+    found = 0
+    if th is not None:
+        found += _record_trufflehog(run, th, repo_entity, repo_value, verify, link)
+    if gl is not None:
+        found += _record_gitleaks(run, gl, repo_entity, repo_value, link)
     return found
 
 
@@ -53,12 +81,21 @@ def _add(run: Run, repo_entity, value: str, attrs: dict, source: Source) -> None
 
 
 def _trufflehog(run: Run, repo_path: Path, repo_entity, repo: str, binary: str,
-                verify: bool) -> int:
+                verify: bool, link=source_url) -> int:
+    return _record_trufflehog(run, _trufflehog_output(repo_path, binary, verify),
+                              repo_entity, repo, verify, link)
+
+
+def _trufflehog_output(repo_path: Path, binary: str, verify: bool) -> str:
     args = [binary, "git", f"file://{repo_path}", "--bare", "--json", "--no-update"]
     args.append("--results=verified,unknown" if verify else "--no-verification")
-    proc = subprocess.run(args, capture_output=True, text=True, errors="replace")
+    return subprocess.run(args, capture_output=True, text=True, errors="replace").stdout
+
+
+def _record_trufflehog(run: Run, stdout: str, repo_entity, repo: str, verify: bool,
+                       link=source_url) -> int:
     count = 0
-    for line in proc.stdout.splitlines():
+    for line in stdout.splitlines():
         line = line.strip()
         if not line.startswith("{"):
             continue
@@ -78,20 +115,23 @@ def _trufflehog(run: Run, repo_path: Path, repo_entity, repo: str, binary: str,
             "file": meta.get("file"), "commit": meta.get("commit"),
             "email": meta.get("email"), "verified": r.get("Verified") if verify else None,
             "line": meta.get("line"),
-            "url": source_url(repo, meta.get("commit"), meta.get("file"), meta.get("line")),
+            "url": link(repo, meta.get("commit"), meta.get("file"), meta.get("line")),
         }, Source(kind="secret_scan", ref=meta.get("commit", ""),
                   detail=meta.get("file", "")))
         count += 1
     return count
 
 
-def _gitleaks(run: Run, repo_path: Path, repo_entity, repo: str, binary: str) -> int:
+def _gitleaks_output(repo_path: Path, binary: str) -> str:
     args = [binary, "git", str(repo_path), "--report-format=json",
             "--report-path=-", "--log-opts=--all",
             "--no-banner", "--exit-code=0"]
-    proc = subprocess.run(args, capture_output=True, text=True, errors="replace")
+    return subprocess.run(args, capture_output=True, text=True, errors="replace").stdout
+
+
+def _record_gitleaks(run: Run, stdout: str, repo_entity, repo: str, link=source_url) -> int:
     try:
-        findings = json.loads(proc.stdout or "[]")
+        findings = json.loads(stdout or "[]")
     except json.JSONDecodeError:
         return 0
     count = 0
@@ -105,7 +145,7 @@ def _gitleaks(run: Run, repo_path: Path, repo_entity, repo: str, binary: str) ->
             "secret_prefix": prefix(raw), "fingerprint": fp, "file": f.get("File"),
             "commit": f.get("Commit"), "email": f.get("Email"),
             "verified": None, "line": f.get("StartLine"),
-            "url": source_url(repo, f.get("Commit"), f.get("File"), f.get("StartLine")),
+            "url": link(repo, f.get("Commit"), f.get("File"), f.get("StartLine")),
         }, Source(kind="secret_scan", ref=str(f.get("Commit", "")),
                   detail=str(f.get("File", ""))))
         count += 1

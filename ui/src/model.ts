@@ -47,6 +47,54 @@ export interface Ident {
   active: boolean
   /** A deep search has run on it: a fast one only checks the most common sites. */
   deep: boolean
+  /** What GitHub's commit search found for it, when its account was analyzed. */
+  search: GitHubSearch | null
+  /** An email of an analyzed account its analysis didn't search GitHub for:
+   * a search can be started from its row. */
+  searchable: boolean
+  searchJob: Job | null
+  /** GitHub's commit search on it is running (or was just asked for). */
+  searching: boolean
+  /** A login the account had before (from its own noreply address). */
+  former: boolean
+}
+
+/** Every public commit an email authored, from GitHub's commit search. */
+export interface GitHubSearch {
+  /** Commits GitHub counts for the address, and how many of them were read. */
+  total: number
+  fetched: number
+  /** Distinct commits among those read. */
+  commits: number
+  /** The GitHub accounts the commits are tied to. */
+  accounts: ListItem[]
+  /** The repos they are in, the most commits first; copies of a repo folded into it. */
+  repos: ListItem[]
+}
+
+/** Another account of theirs: declared on GitHub, or linked from their bio or profile README. */
+export interface ProfileLink {
+  site: string
+  handle: string
+  url: string
+  /** Where it was found: "profile" (declared on GitHub), "bio", "README". */
+  from: string[]
+}
+
+export interface SignKey {
+  kind: "gpg" | "ssh"
+  id: string
+  short: string
+  commits: number
+  /** The account whose GitHub profile lists it. */
+  onProfile: string | null
+}
+
+export interface Activity {
+  grid: number[][]
+  commits: number
+  /** "account": its latest public commits anywhere; "repos": its commits in the repos analyzed. */
+  from: "account" | "repos"
 }
 
 export interface ContributionInfo {
@@ -69,9 +117,25 @@ export interface PersonCard {
   bio: string | null
   analyzed: boolean
   bot: boolean
+  /** Logins the account had before: read from its old noreply addresses. */
+  former: string[]
+  /** GitHub no longer has the account its noreply address points to. */
+  gone: boolean
+  /** When it commits: weekday (Monday first) by hour, in its local time. */
+  activity: Activity | null
+  /** Keys its commits are signed with, the most used first. */
+  keys: SignKey[]
+  /** Other identities (names, addresses) merged into it: they sign with one of its keys. */
+  merged: { label: string; commits: number; key: string }[]
+  /** Other GitHub accounts signing with one of its keys: most likely the same person. */
+  sameKeyAs: { label: string; login: string | null; key: string }[]
+  /** Accounts analyzed in the session whose profile lists the key this identity signs with. */
+  keyOf: { login: string; key: string }[]
   contributions: ContributionInfo[]
   facts: [string, string][]
-  orgs: string[]
+  links: ProfileLink[]
+  /** Its organizations, as rows: analyze one, open it on GitHub. */
+  orgs: ListItem[]
   usernames: Ident[]
   emails: Ident[]
   /** Its analysis started from the page, if any. */
@@ -90,6 +154,7 @@ export interface OrgCard {
   description: string | null
   analyzed: boolean
   facts: [string, string][]
+  links: ProfileLink[]
   usernames: Ident[]
   emails: Ident[]
   analysis: Work | null
@@ -117,21 +182,44 @@ export interface ListItem {
   url: string | null
   avatar: string | null
   detail: string | null
-  tag: string | null
+  /** A repo forked from another: GitHub's fork icon before its name. */
+  fork: boolean
+  /** A repo's last push, as a badge after its name. */
+  pushed: string | null
+  /** A badge after its name, with what it means on hover: "+2 copies". */
+  tag?: { label: string; title: string } | null
+  /** Commits a searched email made in it, at the row's end with a commit icon. */
+  commits?: { n: number; title: string } | null
   /** Opened as a page of its own in this session. */
   opened: boolean
   target: Target
   analysis: Work | null
 }
 
+/** A GitHub commit search on one of the owner's emails, in its Repositories card. */
+export interface SearchSection {
+  key: string
+  email: string
+  /** "Latest 300 of 22,526 commits" when GitHub had more than were read. */
+  note: string | null
+  /** Accounts the commits are tied to, other than the card's owner. */
+  accounts: ListItem[]
+  /** Repos it committed to that are not the owner's own. */
+  repos: ListItem[]
+  /** Of them, the owner's own: their rows above carry the commit count. */
+  own: number
+}
+
 export interface ListCard {
   kind: "list"
   id: string
   title: string
-  icon: "followers" | "following" | "members" | "repos"
+  icon: "followers" | "following" | "members" | "repos" | "gists"
   total: number
   note: string | null
   items: ListItem[]
+  /** Repositories only: what GitHub's commit search found for the owner's emails. */
+  sections?: SearchSection[]
   /** The page it belongs to: where the pages opened from it hang. */
   from: string
 }
@@ -165,8 +253,6 @@ export interface FrameCard {
   page: number
   pages: number
   query: string
-  /** Rings: drawn as a circle, its cards inside. */
-  round: boolean
 }
 
 /** What Consensus found for one email or username, hanging from its row. */
@@ -205,10 +291,6 @@ export interface ViewOptions {
   detached: Set<string>
   /** Contributors out of their grid since the layout was reset: laid out with the repo's other cards, tidily. */
   pulled: Set<string>
-  /** Contributors per page of a grid, when the layout decides it (rings: the room on the ring). */
-  pageSizes?: Map<string, number>
-  /** Rings: grids are drawn as circles. */
-  round?: boolean
   /** Analyses clicked but not reported by GitInt yet, by "account:login" or "repo:owner/name". */
   analyzing: Map<string, { kind: Analysis["kind"]; target: string; parent: string | null }>
 }
@@ -217,7 +299,8 @@ export interface View {
   cards: Map<string, Card>
   roots: TreeNode[]
   /** Links that don't fit the tree: drawn dashed. */
-  cross: { src: string; dst: string; rel: string }[]
+  /** Links between branches; "danger": two accounts signing with the same key. */
+  cross: { src: string; dst: string; rel: string; tone?: "danger" }[]
 }
 
 /** Contributors per page of a repo's grid: three columns of four. */
@@ -244,6 +327,14 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
   const relBetween = (src: string, dst: string) => (out.get(src) ?? []).find((e) => e.dst === dst)?.rel
 
   const pageIds = new Set(state.pages.map((p) => p.id))
+  const pageById = new Map(state.pages.map((p) => [p.id, p]))
+  /** A page's depth, and what its caps left out (the full list on hover). */
+  const depthFact = (page: Page | undefined): [string, string][] => {
+    const m = page?.meta
+    if (!m?.depth) return []
+    const limits = m.limits ?? []
+    return [["Depth", limits.length ? `${m.depth} · not exhaustive: ${limits.join(" · ")}` : m.depth]]
+  }
   const openedLogins = new Set(
     state.pages.filter((p) => p.kind !== "repo").map((p) => p.name.toLowerCase()),
   )
@@ -269,6 +360,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const ran = e.sources.some((s) => s.kind === "pivot" && s.ref === "consensus")
     const running = job?.state === "running" || (!job && opts.pending.has(e.value.toLowerCase()))
     const deep = e.sources.some((s) => s.kind === "pivot" && s.ref === "consensus" && s.detail === "deep") || (job?.deep === true && job.state === "done")
+    const search = isEmail ? searchOf(a.github_search) : null
+    const searchJob = isEmail ? (state.searches?.[e.value.toLowerCase()] ?? null) : null
+    const searching = searchJob?.state === "running" || (!searchJob && opts.pending.has(`github:${e.value.toLowerCase()}`))
     return {
       id: e.id,
       kind: isEmail ? "email" : "username",
@@ -282,12 +376,65 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       running,
       active: running || ran || Boolean(job) || accounts.length > 0,
       deep,
+      search,
+      searchable: false,
+      searchJob,
+      searching,
+      former: false,
+    }
+  }
+
+  /** A search's accounts and repos as rows: analyze one, or show its card once it is. */
+  const searchOf = (raw: any): GitHubSearch | null => {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.repos)) return null
+    const plural = (n: number, w: string) => `${fmt(n)} ${w}${n === 1 ? "" : "s"}`
+    return {
+      total: Number(raw.total) || 0,
+      fetched: Number(raw.fetched) || 0,
+      commits: Number(raw.commits) || 0,
+      accounts: (Array.isArray(raw.accounts) ? raw.accounts : []).map((u: any) => ({
+        key: `account:${u.login}`,
+        label: String(u.login),
+        url: `https://github.com/${u.login}`,
+        avatar: u.id ? `https://avatars.githubusercontent.com/u/${u.id}?s=48` : avatarOf(String(u.login), 48),
+        detail: null,
+        commits: { n: Number(u.commits) || 0, title: `${plural(Number(u.commits) || 0, "commit")} tied to this account` },
+        fork: false,
+        pushed: null,
+        opened: openedLogins.has(String(u.login).toLowerCase()),
+        target: { kind: "account" as const, value: String(u.login) },
+        analysis: analysisOf("account", String(u.login)),
+      })),
+      repos: raw.repos.map((r: any) => {
+        const copies: string[] = Array.isArray(r.copies) ? r.copies.map(String) : []
+        return {
+          key: `repo:${r.repo}`,
+          label: String(r.repo),
+          url: `https://github.com/${r.repo}`,
+          avatar: null,
+          detail: null,
+          commits: { n: Number(r.commits) || 0, title: plural(Number(r.commits) || 0, "commit") + (r.last ? `, the last on ${String(r.last).slice(0, 10)}` : "") },
+          fork: Boolean(r.fork),
+          pushed: null,
+          tag: copies.length
+            ? { label: `+${copies.length} cop${copies.length === 1 ? "y" : "ies"}`, title: `Same commits also in: ${copies.join(", ")}` }
+            : null,
+          opened: openedRepos.has(String(r.repo).toLowerCase()),
+          target: { kind: "repo" as const, value: String(r.repo) },
+          analysis: analysisOf("repo", String(r.repo)),
+        }
+      }),
     }
   }
   const idents = (owner: string) => ({
-    usernames: linked(owner, "username").map(ident),
+    usernames: [
+      ...linked(owner, "username").map(ident),
+      ...linked(owner, "former_login").map((e) => ({ ...ident(e), former: true })),
+    ],
     emails: linked(owner, "email")
       .map(ident)
+      // Only on an analyzed account's card: its Repositories card shows the results.
+      .map((i) => ({ ...i, searchable: pageIds.has(owner) && !i.search && i.flag !== "bot" && i.flag !== "example" }))
       .sort((a, b) => Number(b.pivotable) - Number(a.pivotable) || a.value.localeCompare(b.value)),
   })
 
@@ -319,30 +466,76 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     if (a.company) facts.push(["Company", a.company])
     if (a.location) facts.push(["Location", a.location])
     if (a.blog) facts.push(["Blog", a.blog])
-    if (a.twitter) facts.push(["X", `@${a.twitter}`])
+    if (a.twitter && !a.links) facts.push(["X", `@${a.twitter}`])
     if (a.created_at) facts.push(["Joined", String(a.created_at).slice(0, 10)])
     if (a.followers != null) facts.push(["Network", `${fmt(a.followers)} followers · ${fmt(a.following ?? 0)} following`])
     const ssh = linked(e.id, "ssh_key").length
     const gpg = (out.get(e.id) ?? []).some((x) => x.rel === "gpg_key")
     if (ssh || gpg) facts.push(["Keys", [gpg && "GPG", ssh && `${ssh} SSH`].filter(Boolean).join(" · ")])
+    facts.push(...depthFact(pageById.get(e.id)))
+    const former: string[] = Array.isArray(a.former_logins) ? a.former_logins.map(String) : []
+    const gone = a.account_gone === true
+    if (gone) facts.push(["Account", "deleted from GitHub"])
     const { usernames, emails } = idents(e.id)
+    const activity = activityOf(a.activity, "account") ?? activityOf(sumGrids((contributions.get(e.id) ?? []).map((c) => c.activity)), "repos")
+    const keys: SignKey[] = (Array.isArray(a.signing_keys) ? a.signing_keys : []).map((k: any) => ({
+      kind: k.kind === "ssh" ? "ssh" : "gpg",
+      id: String(k.id),
+      short: String(k.short ?? k.id),
+      commits: Number(k.commits) || 0,
+      onProfile: k.on_profile ?? null,
+    }))
+    const merged = (Array.isArray(a.merged_identities) ? a.merged_identities : []).map((m: any) => ({
+      label: [m.names?.[0], m.emails?.[0] && `<${m.emails[0]}>`].filter(Boolean).join(" ") || String(m.login ?? "?"),
+      commits: Number(m.commits) || 0,
+      key: String(m.key ?? ""),
+    }))
+    const sameKeyAs = (Array.isArray(a.same_key_as) ? a.same_key_as : []).map((o: any) => ({
+      label: String(o.label ?? "?"),
+      login: o.login ? String(o.login) : null,
+      key: String(o.key ?? ""),
+    }))
+    const keyOf = (Array.isArray(a.key_of) ? a.key_of : [])
+      .filter((o: any) => o?.login)
+      .map((o: any) => ({ login: String(o.login), key: String(o.key ?? "") }))
+    if (merged.length)
+      facts.push(["Merged", `${merged.length + 1} identities · same signing key ${[...new Set(merged.map((m: { key: string }) => m.key))].join(", ")}`])
     return {
       kind: "person",
       id: e.id,
       title: login ?? names[0] ?? e.value,
       login,
       subtitle,
-      avatar: a.avatar_url ?? (login ? avatarOf(login) : null),
-      url: a.url ?? (login ? `https://github.com/${login}` : null),
+      avatar: a.avatar_url ?? (gone ? null : a.account_id ? `https://avatars.githubusercontent.com/u/${a.account_id}?s=96` : login ? avatarOf(login) : null),
+      url: a.url ?? (login && !gone ? `https://github.com/${login}` : null),
       bio: a.bio ?? null,
       analyzed: pageIds.has(e.id),
       bot: !login && emails.length > 0 && emails.every((m) => !m.pivotable),
+      former,
+      gone,
+      activity,
+      keys,
+      merged,
+      sameKeyAs,
+      keyOf,
       contributions: contribs,
       facts,
-      orgs: linked(e.id, "member_of").map((o) => o.value),
+      links: linksOf(a.links),
+      orgs: linked(e.id, "member_of").map((o) => ({
+        key: o.id,
+        label: o.value,
+        url: o.attrs.url ?? `https://github.com/${o.value}`,
+        avatar: o.attrs.avatar_url ?? avatarOf(o.value, 40),
+        detail: null,
+        fork: false,
+        pushed: null,
+        opened: openedLogins.has(o.value.toLowerCase()),
+        target: { kind: "account" as const, value: o.value },
+        analysis: analysisOf("account", o.value),
+      })),
       usernames,
       emails,
-      analysis: login && !pageIds.has(e.id) ? analysisOf("account", login) : null,
+      analysis: login && !gone && !pageIds.has(e.id) ? analysisOf("account", login) : null,
       from: null,
     }
   }
@@ -352,10 +545,11 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const facts: [string, string][] = []
     if (a.location) facts.push(["Location", a.location])
     if (a.blog) facts.push(["Blog", a.blog])
-    if (a.twitter) facts.push(["X", `@${a.twitter}`])
+    if (a.twitter && !a.links) facts.push(["X", `@${a.twitter}`])
     if (a.created_at) facts.push(["Created", String(a.created_at).slice(0, 10)])
     if (a.verified) facts.push(["Verified", "domain verified by GitHub"])
     if (a.followers != null) facts.push(["Network", `${fmt(a.followers)} followers`])
+    facts.push(...depthFact(pageById.get(e.id)))
     return {
       kind: "org",
       id: e.id,
@@ -366,6 +560,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       description: a.description ?? null,
       analyzed: pageIds.has(e.id),
       facts,
+      links: linksOf(a.links),
       ...idents(e.id),
       analysis: pageIds.has(e.id) ? null : analysisOf("account", e.value),
       from: null,
@@ -382,6 +577,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     if (meta?.commits_scanned != null)
       facts.push(["Scanned", `${fmt(meta.commits_scanned)} commits${meta.clone_light ? " · light clone, no secret scan" : ""}`])
     if (a.homepage) facts.push(["Homepage", a.homepage])
+    facts.push(...depthFact(page))
     return {
       kind: "repo",
       id: e.id,
@@ -442,7 +638,8 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         url: u.attrs.profile ?? `https://github.com/${u.value}`,
         avatar: avatarOf(u.value, 48),
         detail: null,
-        tag: null,
+        fork: false,
+        pushed: null,
         opened: openedLogins.has(u.value.toLowerCase()),
         target: { kind: "account", value: u.value },
         analysis: analysisOf("account", u.value),
@@ -452,30 +649,91 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     return id
   }
 
-  const repoList = (owner: Entity, from: string) => {
+  const repoList = (owner: Entity, from: string | null, searched: Ident[] = [], login: string | null = null) => {
     const repos = linked(owner.id, "owns")
-    if (!repos.length) return null
+    if (!repos.length && !searched.length) return null
     repos.sort((a, b) => String(b.attrs.pushed_at ?? "").localeCompare(String(a.attrs.pushed_at ?? "")))
     const forks = repos.filter((r) => r.attrs.fork).length
+    const owned = new Set(repos.map((r) => r.value.toLowerCase()))
+    // Commits each searched email has in a repo, by repo.
+    const commitsIn = new Map<string, { n: number; emails: string[] }>()
+    const sections: SearchSection[] = searched.map((i) => {
+      const found = i.search
+      for (const r of found?.repos ?? []) {
+        const k = r.target.value.toLowerCase()
+        const c = commitsIn.get(k) ?? { n: 0, emails: [] }
+        c.n += r.commits?.n ?? 0
+        c.emails.push(i.value)
+        commitsIn.set(k, c)
+      }
+      return {
+        key: i.id,
+        email: i.value,
+        note: found && found.total > found.fetched ? `Latest ${fmt(found.fetched)} of ${fmt(found.total)} commits read: GitHub's search gives the most recent ones` : null,
+        accounts: (found?.accounts ?? []).filter((a) => a.target.value.toLowerCase() !== (login ?? "").toLowerCase()),
+        repos: (found?.repos ?? []).filter((r) => !owned.has(r.target.value.toLowerCase())),
+        own: (found?.repos ?? []).filter((r) => owned.has(r.target.value.toLowerCase())).length,
+      }
+    })
+    const others = new Set(sections.flatMap((x) => x.repos.map((r) => r.target.value.toLowerCase())))
     const id = `list:${owner.id}:owns`
     cards.set(id, {
       kind: "list",
       id,
       title: "Repositories",
       icon: "repos",
-      total: repos.length,
+      total: repos.length + others.size,
       note: forks ? `${forks} fork${forks > 1 ? "s" : ""}` : null,
+      sections,
       items: repos.map((r) => ({
         key: r.id,
         label: r.value.split("/").slice(1).join("/") || r.value,
         url: r.attrs.url ?? `https://github.com/${r.value}`,
         avatar: null,
         detail: r.attrs.stars ? `★ ${fmt(r.attrs.stars)}` : null,
-        tag: r.attrs.fork ? "fork" : null,
+        fork: Boolean(r.attrs.fork),
+        pushed: r.attrs.pushed_at ? String(r.attrs.pushed_at).slice(0, 10) : null,
+        commits: commitTag(commitsIn.get(r.value.toLowerCase())),
         opened: openedRepos.has(r.value.toLowerCase()),
         target: { kind: "repo", value: r.value },
         analysis: analysisOf("repo", r.value),
       })),
+      from: from ?? "",
+    })
+    return id
+  }
+
+  /** Their public gists, the latest updated first: each opens on GitHub. */
+  const gistList = (owner: Entity, from: string) => {
+    const gists = linked(owner.id, "gist")
+    if (!gists.length) return null
+    gists.sort((a, b) => String(b.attrs.updated_at ?? "").localeCompare(String(a.attrs.updated_at ?? "")))
+    const id = `list:${owner.id}:gists`
+    cards.set(id, {
+      kind: "list",
+      id,
+      title: "Gists",
+      icon: "gists",
+      total: gists.length,
+      note: null,
+      items: gists.map((x) => {
+        const files: string[] = Array.isArray(x.attrs.files) ? x.attrs.files.map(String) : []
+        const secrets = new Set(linked(x.id, "secret").map((s) => s.attrs.fingerprint ?? s.value)).size
+        return {
+          key: x.id,
+          label: String(x.attrs.description || files[0] || x.value),
+          url: x.attrs.url ?? null,
+          avatar: null,
+          // A fork: its earlier revisions, and their addresses, are another account's.
+          detail: [x.attrs.fork_of ? `fork of ${x.attrs.fork_of}` : null, x.attrs.description ? files.join(", ") : files.slice(1).join(", "), x.attrs.languages?.join(", ")].filter(Boolean).join(" · ") || null,
+          fork: Boolean(x.attrs.fork_of),
+          pushed: x.attrs.updated_at ? String(x.attrs.updated_at).slice(0, 10) : null,
+          tag: secrets ? { label: `${secrets} secret${secrets === 1 ? "" : "s"}`, title: "Secrets found in this gist's history" } : null,
+          opened: false,
+          target: { kind: "repo" as const, value: x.value },
+          analysis: null,
+        }
+      }),
       from,
     })
     return id
@@ -531,10 +789,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         const frameId = `frame:${main.id}:contributors`
         const query = fold((opts.filters.get(frameId) ?? "").trim())
         const matching = query ? loose.filter((p) => matches(cards.get(p.id), query)) : loose
-        const size = opts.pageSizes?.get(frameId) ?? PAGE_SIZE
-        const pages = Math.max(1, Math.ceil(matching.length / size))
+        const pages = Math.max(1, Math.ceil(matching.length / PAGE_SIZE))
         const at = Math.min(Math.max(0, opts.pages.get(frameId) ?? 0), pages - 1)
-        const shown = matching.slice(at * size, (at + 1) * size).map((p) => p.id)
+        const shown = matching.slice(at * PAGE_SIZE, (at + 1) * PAGE_SIZE).map((p) => p.id)
         cards.set(frameId, {
           kind: "frame",
           id: frameId,
@@ -544,7 +801,6 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
           page: at,
           pages,
           query: opts.filters.get(frameId) ?? "",
-          round: Boolean(opts.round),
         })
         const frame = place(frameId, node)
         frame.grid = shown
@@ -554,6 +810,9 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         for (const id of shown) {
           nodes.set(id, { id, children: [] })
           parents.set(id, frameId)
+          // A grid keeps its cards short: the hours show once one is out of it.
+          const c = cards.get(id)
+          if (c?.kind === "person" && c.activity?.from === "repos") c.activity = null
         }
       }
       secretsCard(main, node)
@@ -567,8 +826,18 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
         const m = accountList(main, page.name, "member", "members", "Public members", a.members_first_page ?? 0)
         if (m) place(m, node)
       }
-      const r = repoList(main, page.name)
+      const own = cards.get(main.id)
+      const searched = own && (own.kind === "person" || own.kind === "org") ? own.emails.filter((i) => i.search) : []
+      const r = repoList(main, page.name, searched, page.name)
       if (r) place(r, node)
+      const g = gistList(main, page.name)
+      if (g) place(g, node)
+      const leaked = linked(main.id, "gist").flatMap((x) => linked(x.id, "secret"))
+      if (leaked.length) {
+        const id = `secrets:${main.id}:gists`
+        cards.set(id, { ...secretsOf(id, leaked), title: "Secrets in gists" })
+        place(id, node)
+      }
       for (const repo of linked(main.id, "owns")) {
         if (!openedRepos.has(repo.value.toLowerCase())) secretsCard(repo, node)
       }
@@ -611,11 +880,21 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     const c = cards.get(n.id)
     if (!c || (c.kind !== "person" && c.kind !== "org") || parents.get(n.id)?.startsWith("frame:")) continue
     for (const i of [...c.usernames, ...c.emails]) {
-      if (!i.active) continue
-      const id = `consensus:${i.id}`
-      cards.set(id, { kind: "consensus", id, ident: i })
-      place(id, n).handle = `ident:${i.id}`
+      if (i.active) {
+        const id = `consensus:${i.id}`
+        cards.set(id, { kind: "consensus", id, ident: i })
+        place(id, n).handle = `ident:${i.id}`
+      }
     }
+  }
+
+  // The same signing key under two cards kept apart. Two GitHub accounts: most
+  // likely one person behind both, in red. An agent or a bot signing with
+  // someone's key: who used it.
+  for (const e of state.edges) {
+    if (e.src >= e.dst || !nodes.has(e.src) || !nodes.has(e.dst)) continue
+    if (e.rel === "same_key") cross.push({ src: e.src, dst: e.dst, rel: "same signing key", tone: "danger" })
+    else if (e.rel === "shares_key") cross.push({ src: e.src, dst: e.dst, rel: "signed with the same key" })
   }
 
   // Analyzed pages hang under their parent; move them before the lists so the
@@ -627,7 +906,30 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
   return { cards, roots, cross }
 }
 
-/** Explored from this page: being analyzed, or Consensus ran on one of its emails or usernames. */
+function isGrid(g: unknown): g is number[][] {
+  return Array.isArray(g) && g.length === 7 && g.every((row) => Array.isArray(row) && row.length === 24)
+}
+
+function sumGrids(grids: unknown[]): number[][] | null {
+  const valid = grids.filter(isGrid)
+  if (!valid.length) return null
+  return valid.reduce((sum, g) => sum.map((row, d) => row.map((n, h) => n + (Number(g[d][h]) || 0))), Array.from({ length: 7 }, () => new Array(24).fill(0)))
+}
+
+function activityOf(grid: unknown, from: Activity["from"]): Activity | null {
+  if (!isGrid(grid)) return null
+  const commits = grid.reduce((n, row) => n + row.reduce((m, x) => m + (Number(x) || 0), 0), 0)
+  // A handful of commits draws no pattern.
+  return commits >= 10 ? { grid, commits, from } : null
+}
+
+/** An own repo a searched email committed to: how many commits, on hover by which address. */
+function commitTag(c: { n: number; emails: string[] } | undefined): ListItem["commits"] {
+  if (!c) return null
+  return { n: c.n, title: `${fmt(c.n)} commit${c.n === 1 ? "" : "s"} by ${c.emails.join(", ")}, from GitHub's commit search` }
+}
+
+/** Explored from this page: being analyzed, Consensus ran on one of its emails or usernames. */
 function explored(c: Card | null): boolean {
   return Boolean(
     c && (c.kind === "person" || c.kind === "org") && (c.analysis || [...c.usernames, ...c.emails].some((i) => i.active)),
@@ -647,8 +949,16 @@ function pendingAccount(id: string, login: string, analysis: Work | null): Perso
     bio: null,
     analyzed: false,
     bot: false,
+    former: [],
+    gone: false,
+    activity: null,
+    keys: [],
+    merged: [],
+    sameKeyAs: [],
+    keyOf: [],
     contributions: [],
     facts: [],
+    links: [],
     orgs: [],
     usernames: [],
     emails: [],
@@ -659,7 +969,7 @@ function pendingAccount(id: string, login: string, analysis: Work | null): Perso
 
 function matches(c: Card | undefined, query: string): boolean {
   if (!c || c.kind !== "person") return false
-  const text = [c.title, c.login, ...c.subtitle, ...c.usernames.map((i) => i.value), ...c.emails.map((i) => i.value)]
+  const text = [c.title, c.login, ...c.subtitle, ...c.former, ...c.usernames.map((i) => i.value), ...c.emails.map((i) => i.value)]
   return text.some((t) => t && fold(t).includes(query))
 }
 
@@ -743,10 +1053,17 @@ function secretScan(page: Page | undefined, secrets: Entity[]): RepoCard["scan"]
   return { state: "none", title: "None found", detail: "" }
 }
 
+function linksOf(raw: unknown): ProfileLink[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((l) => l && typeof l.url === "string" && /^https?:\/\//i.test(l.url))
+    .map((l) => ({ site: String(l.site ?? ""), handle: String(l.handle ?? ""), url: l.url, from: Array.isArray(l.from) ? l.from.map(String) : [] }))
+}
+
 function emailOrigin(e: Entity): string {
   const kinds = e.sources.map((s) => s.kind)
   const named = [...new Set(kinds.filter((k) => k !== "commit" && k !== "pivot"))].map(
-    (k) => ({ profile: "public profile", gpg_key: "GPG key" })[k] ?? k,
+    (k) => ({ profile: "public profile", gpg_key: "GPG key", readme: "profile README" })[k] ?? k,
   )
   const commits = kinds.filter((k) => k === "commit").length
   if (commits) named.push(`${commits} commit${commits > 1 ? "s" : ""}`)

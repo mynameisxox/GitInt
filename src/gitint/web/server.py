@@ -5,7 +5,8 @@ browser can send requests to localhost. So it binds to 127.0.0.1 only, checks
 the Host header (DNS rebinding), and the API needs the per-launch token, which
 only travels in the URL fragment GitInt prints (never sent to the server by the
 browser, never in logs). Consensus only runs on emails and usernames already in
-the session, with a fixed argv; analyses only on accounts and repos already in it.
+the session, with a fixed argv; GitHub's commit search only on the emails of
+its accounts; analyses only on accounts and repos already in it.
 """
 from __future__ import annotations
 
@@ -20,47 +21,56 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .. import saves
 from ..models import EntityType
 from ..session import Session, grep_problem, page_entity_id
 from ..tools import external
 
 STATIC = Path(__file__).parent / "static"
 PORTS = range(7878, 7888)
-_DROPPED_ATTRS = {"armored"}  # full GPG key blocks: large, and not shown
+_DROPPED_ATTRS = {"armored", "repo_activity"}  # GPG key blocks (large, not shown); per repo, in contributions
+_MAX_BODY = 4096
+_MAX_LAYOUT = 4 * 1024 * 1024  # the graph view's layout: every card moved, every zone
 _CSP = ("default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; "
         "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 
 
 def state(session: Session) -> dict:
     graph = session.merged()
-    entities = []
-    for e in graph.entities.values():
-        if e.type is EntityType.GPG_KEY:
-            continue
-        data = asdict(e)
-        data["attrs"] = {k: v for k, v in e.attrs.items() if k not in _DROPPED_ATTRS}
-        entities.append(data)
+    # Plain dicts, as asdict() would give, without its deep copy of every
+    # entity: this runs on each poll of the page.
+    entities = [{"id": e.id, "type": e.type, "value": e.value,
+                 "attrs": {k: v for k, v in e.attrs.items() if k not in _DROPPED_ATTRS},
+                 "sources": [{"kind": s.kind, "ref": s.ref, "detail": s.detail}
+                             for s in e.sources]}
+                for e in graph.entities.values() if e.type is not EntityType.GPG_KEY]
     with session.lock:
         jobs = {k: asdict(j) for k, j in session.jobs.items()}
+        searches = {k: asdict(j) for k, j in session.searches.items()}
         analyses = {k: asdict(a) for k, a in session.analyses.items()}
     return {
         "pages": [{"kind": p.kind, "name": p.name, "parent": p.parent,
                    "id": page_entity_id(p), "meta": _page_meta(p.run.meta)}
                   for p in list(session.pages)],
         "entities": entities,
-        "edges": [asdict(e) for e in graph.edges],
+        "edges": [{"src": e.src, "dst": e.dst, "rel": e.rel} for e in graph.edges],
         "contributions": session.contributions(),
         "jobs": jobs,
+        "searches": searches,
         "analyses": analyses,
         "analyze": session.config is not None,
+        "depth": session.config.depth if session.config else None,
         "busy": session.busy,
         "consensus": bool(external.TOOLS["consensus"].path()),
+        "save": {"name": session.save_name, "at": session.saved_at,
+                 "unsaved": session.unsaved,
+                 "suggested": session.save_name or saves.default_name(session)},
     }
 
 
 def _page_meta(meta: dict) -> dict:
     keys = ("commits_scanned", "contributors", "clone_light", "secrets_scanned", "secrets_skipped",
-            "secret_tools", "grep_matches")
+            "secret_tools", "grep_matches", "depth", "limits")
     return {k: meta[k] for k in keys if k in meta}
 
 
@@ -103,6 +113,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._send(HTTPStatus.FORBIDDEN, b"bad host", "text/plain")
         path = self.path.split("?", 1)[0]
+        if path == "/api/layout":
+            if not self._token_ok():
+                return self._json(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
+            return self._json(HTTPStatus.OK, self.server.session.ui or {})
         if path == "/api/state":
             if not self._token_ok():
                 return self._json(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
@@ -121,30 +135,63 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.FORBIDDEN, b"bad host", "text/plain")
         if not self._token_ok():
             return self._json(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
-        if self.path not in ("/api/consensus", "/api/analyze", "/api/grep"):
+        if self.path not in ("/api/consensus", "/api/github-search", "/api/analyze", "/api/grep",
+                             "/api/layout", "/api/save"):
             return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+        limit = _MAX_LAYOUT if self.path == "/api/layout" else _MAX_BODY
         try:
-            length = min(int(self.headers.get("Content-Length") or 0), 4096)
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > limit:
+                self.close_connection = True  # its body is left unread
+                return self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "too large"})
             body = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
             target = str(body.get("target") or "")
             kind = str(body.get("kind") or "")
             parent = str(body.get("parent") or "") or None
             deep = body.get("mode") == "deep"
             grep = str(body.get("grep") or "") or None
+            depth = str(body.get("depth") or "") or None
         except (ValueError, AttributeError):
             return self._json(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
         session = self.server.session
+        if self.path == "/api/layout":  # where the cards and zones are, for a reload or a save
+            session.set_ui(body)
+            return self._json(HTTPStatus.OK, {"ok": True})
+        if self.path == "/api/save":
+            return self._save(session, str(body.get("name") or "").strip(),
+                              bool(body.get("replace")))
         if self.path == "/api/grep":  # is this regex usable? nothing runs
             problem = grep_problem(str(body.get("pattern") or ""))
             return self._json(HTTPStatus.OK, {"ok": problem is None, "error": problem or ""})
         try:
-            job = (session.start_consensus(target, deep) if self.path == "/api/consensus"
-                   else session.start_analysis(kind, target, parent, grep))
+            if self.path == "/api/consensus":
+                job = session.start_consensus(target, deep)
+            elif self.path == "/api/github-search":
+                job = session.start_github_search(target, depth)
+            else:
+                job = session.start_analysis(kind, target, parent, grep, depth)
         except LookupError as exc:
             return self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except RuntimeError as exc:
             return self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
         return self._json(HTTPStatus.ACCEPTED, asdict(job))
+
+    def _save(self, session: Session, name: str, replace: bool):
+        name = name or session.save_name or saves.default_name(session)
+        problem = saves.name_problem(name)
+        if problem:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": problem})
+        if name != session.save_name and saves.path_of(name).exists() and not replace:
+            return self._json(HTTPStatus.CONFLICT,
+                              {"error": f"A save named {name} already exists.", "exists": True})
+        try:
+            path = saves.save(session, name)
+        except OSError as exc:
+            return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+        return self._json(HTTPStatus.OK, {"name": name, "path": str(path),
+                                          "size": path.stat().st_size})
 
     def _static(self, path: str):
         name = "index.html" if path in ("/", "/index.html") else path.lstrip("/")

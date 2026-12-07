@@ -34,22 +34,11 @@ export function GitHubMark({ className }: { className?: string }) {
   )
 }
 
-/**
- * The rings layout, drawn like GitInt's mark: a node in the middle, the others
- * around it in a circle, each tied to it.
- */
-export function RingsMark({ className }: { className?: string }) {
-  const around = Array.from({ length: 5 }, (_, i) => {
-    const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5
-    return { x: 8 + 5.8 * Math.cos(a), y: 8 + 5.8 * Math.sin(a) }
-  })
+/** GitHub's fork icon (Octicons' repo-forked), before the name of a forked repo. */
+export function ForkMark({ className }: { className?: string }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" className={className}>
-      <path d={around.map((p) => `M8 8 ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join("")} fill="none" stroke="currentColor" strokeWidth="1.2" opacity=".6" />
-      <circle cx="8" cy="8" r="2" fill="currentColor" />
-      {around.map((p, i) => (
-        <circle key={i} cx={p.x} cy={p.y} r="1.4" fill="currentColor" />
-      ))}
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor" className={className}>
+      <path d="M5 5.372v.878c0 .414.336.75.75.75h4.5a.75.75 0 0 0 .75-.75v-.878a2.25 2.25 0 1 1 1.5 0v.878a2.25 2.25 0 0 1-2.25 2.25h-1.5v2.128a2.251 2.251 0 1 1-1.5 0V8.5h-1.5A2.25 2.25 0 0 1 3.5 6.25v-.878a2.25 2.25 0 1 1 1.5 0ZM5 3.25a.75.75 0 1 0-1.5 0 .75.75 0 0 0 1.5 0Zm6.75.75a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm-3 8.75a.75.75 0 1 0-1.5 0 .75.75 0 0 0 1.5 0Z" />
     </svg>
   )
 }

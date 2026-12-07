@@ -6,7 +6,8 @@ from dataclasses import dataclass
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _NOREPLY_RE = re.compile(r"^(?:(\d+)\+)?([^@]+)@users\.noreply\.github\.com$", re.I)
 
-EXAMPLE_DOMAINS = {"example.com", "example.org", "example.net", "email.com",
+# Placeholder domains. Not email.com: a real mail provider (mail.com's family).
+EXAMPLE_DOMAINS = {"example.com", "example.org", "example.net",
                    "domain.com", "test.com", "localhost"}
 EXAMPLE_TLDS = {".test", ".invalid", ".local", ".example"}
 BOT_LOCALPARTS = {"noreply", "no-reply", "donotreply"}
@@ -17,6 +18,9 @@ BOT_MARKERS = ("[bot]", "dependabot", "github-actions", "renovate")
 class EmailInfo:
     email: str
     noreply_login: str | None = None
+    # The account's numeric id, in "<id>+<login>@users.noreply.github.com": it
+    # stays when the account is renamed, the login in the address does not.
+    noreply_id: int | None = None
     is_noreply: bool = False
     is_bot: bool = False
     is_example: bool = False
@@ -35,6 +39,7 @@ def classify(email: str) -> EmailInfo:
     if m:
         info.is_noreply = True
         info.noreply_login = m.group(2)
+        info.noreply_id = int(m.group(1)) if m.group(1) else None
         return info
 
     if local in BOT_LOCALPARTS or any(b in email for b in BOT_MARKERS):
