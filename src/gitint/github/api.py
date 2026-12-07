@@ -240,12 +240,15 @@ class GitHubAPI:
         dates: list[str] = []
         seen: set[str] = set()  # the same commit in each copy of a repo: counted once
         for page in range(1, pages + 1):
-            r = self._get("/search/commits", q=f"author:{login}", sort="author-date",
+            # Public repos only: the token may read private ones (see github_search.public).
+            r = self._get("/search/commits", q=f"author:{login} is:public", sort="author-date",
                           order="desc", per_page=100, page=page)
             if r.status_code != 200:
                 break
             items = r.json().get("items") or []
             for i in items:
+                if (i.get("repository") or {}).get("private") is not False:
+                    continue
                 date = ((i.get("commit") or {}).get("author") or {}).get("date")
                 if date and i.get("sha") not in seen:
                     seen.add(i.get("sha"))

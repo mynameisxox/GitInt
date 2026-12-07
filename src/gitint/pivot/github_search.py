@@ -42,7 +42,7 @@ def search_email(api: GitHubAPI, email: str, pages: int = PAGES) -> dict:
         data = r.json()
         total = data.get("total_count") or 0
         batch = [i for i in data.get("items") or [] if isinstance(i, dict)]
-        items.extend(batch)
+        items.extend(i for i in batch if public(i))
         if len(batch) < 100 or len(items) >= total:
             break
     return summarize(items, total)
@@ -51,10 +51,18 @@ def search_email(api: GitHubAPI, email: str, pages: int = PAGES) -> dict:
 WAIT_MAX = 65  # seconds waited for the search limit to reset, once
 
 
+def public(item: dict) -> bool:
+    """A search result from a public repo. The token GitInt runs with (often the
+    user's own, from gh) can read private repos, and GitHub's commit search
+    returns their commits too: the query asks for public ones only, and this
+    drops any that would still come back, so a private repo never shows."""
+    return (item.get("repository") or {}).get("private") is False
+
+
 def _get(api: GitHubAPI, email: str, page: int):
     """One page of the search; past the limit (30 a minute), wait for it to reset once."""
     def get():
-        return api._get("/search/commits", q=f"author-email:{email}", sort="author-date",
+        return api._get("/search/commits", q=f"author-email:{email} is:public", sort="author-date",
                         order="desc", per_page=100, page=page)
     r = get()
     if r.status_code in (403, 429):
