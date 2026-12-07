@@ -34,7 +34,7 @@ Requires Python 3.11+ and git.
 pipx install git+https://github.com/mynameisxox/GitInt.git
 ```
 
-A GitHub token is optional but recommended (60 requests per hour without one): GitInt uses `GITHUB_TOKEN` if set, otherwise your `gh` login.
+A GitHub token is optional but recommended (60 requests per hour without one): GitInt uses `GITHUB_TOKEN` if set, otherwise your `gh` login. Results stay public even when that token can read private repos: commit searches leave them out.
 
 ## Usage
 
@@ -119,7 +119,7 @@ While GitInt runs, a local page draws everything you explore and follows you fro
 
 <img alt="Pulling a contributor out of the grid" src="docs/media/drag.gif" width="560">
 
-- **Zones** group cards: pick *Zone* or a color at the bottom and draw one. Its cards move with it; give it a title, a color, any size.
+- **Zones** group cards: pick *Zone* or a color at the bottom and draw one. Its cards move with it; give it a title, a color, any size. It keeps that size: drag an edge to make room.
 - **Save** (top right, or Cmd/Ctrl+S) keeps the whole session, layout included. `gitint saves` reopens one exactly as you left it.
 - **Search tools** (bottom right): the depth of analyses started from the page, your own grep regex and the Consensus depth. A light theme too.
 
