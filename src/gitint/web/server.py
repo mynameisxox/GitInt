@@ -199,7 +199,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not file.is_relative_to(STATIC.resolve()) or not file.is_file():
             return self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
         ctype = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
-        cache = "no-cache" if name == "index.html" else "public, max-age=31536000, immutable"
+        # Only the hashed build files never change under the same name.
+        cache = "public, max-age=31536000, immutable" if name.startswith("assets/") else "no-cache"
         return self._send(HTTPStatus.OK, file.read_bytes(), ctype, {"Cache-Control": cache})
 
 

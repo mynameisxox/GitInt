@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="52 52 160 160">
+  <!-- The wordmark's mark, measured on docs/media/wordmark-*.png: two sources merging into one. -->
+  <style>
+    g { color: #1e1e1e }
+    @media (prefers-color-scheme: dark) { g { color: #ededed } }
+  </style>
+  <g fill="currentColor">
+    <path d="M82 82L181.5 131.5L82 181.5" fill="none" stroke="currentColor" stroke-width="15" stroke-opacity=".6" stroke-linejoin="round"/>
+    <circle cx="82" cy="82" r="25"/>
+    <circle cx="82" cy="181.5" r="25"/>
+    <circle cx="181.5" cy="131.5" r="25"/>
+  </g>
+</svg>
