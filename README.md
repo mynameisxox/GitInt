@@ -170,3 +170,5 @@ The graph view is a React app in `ui/`; its build is committed to `src/gitint/we
 MIT, see [LICENSE](LICENSE). The tools GitInt runs (Consensus, TruffleHog,
 Gitleaks) and the code bundled in its web view keep their own licenses: see
 [licenses/](licenses/).
+
+Contributions are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: [SECURITY.md](SECURITY.md).

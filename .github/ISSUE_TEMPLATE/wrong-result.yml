@@ -1,0 +1,48 @@
+name: Wrong result
+description: A false positive or a missed finding (secret, email, contributor, account)
+title: "Wrong result: "
+labels: ["wrong result"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste a real secret, token or private personal data here.** Describe it (type of key, file, commit) and redact the value.
+        Only report on **public** repos and accounts. **One finding per report.**
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - "False positive: a secret that is not one"
+        - "False negative: a secret GitInt missed"
+        - "Wrong link: an email or account tied to the wrong person"
+        - "Missed: a contributor, email or account GitInt should have found"
+        - "Pivot: wrong or missing account from Consensus"
+        - Other (say below)
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: Public target
+      description: The repo, user or org you ran GitInt on.
+      placeholder: owner/repo
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What GitInt reported (or missed), where (file, commit), and why you think it is wrong.
+      placeholder: |
+        Gitleaks flags the "key=" in docs/example.md (commit abc1234) as a generic API key, but it is a placeholder.
+    validations:
+      required: true
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Code of Conduct
+      description: By submitting this issue, you agree to follow our [Code of Conduct](https://github.com/mynameisxox/GitInt/blob/master/CODE_OF_CONDUCT.md).
+      options:
+        - label: I agree to follow this project's Code of Conduct
+          required: true

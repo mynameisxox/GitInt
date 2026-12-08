@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/mynameisxox/GitInt/security/advisories/new
+    about: Report security problems in GitInt privately here, not in a public issue.
+  - name: A secret leaked in someone else's repo
+    url: https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability
+    about: Report it privately to that repo's owner. Never post it in an issue here.
