@@ -66,6 +66,7 @@ Any github.com link works too.
 - **When they commit**: a heatmap of weekdays and hours in their own local time, to read their timezone and habits.
 - **Former logins**, recovered from their old noreply addresses.
 - **Profile and network**: SSH and GPG keys, organizations, followers and following, repos.
+- **Starred repos**, on demand from a user's card in the graph view (*Explore starred repositories*): the latest starred first, with when, each one ready to analyze.
 - **Organizations**: public members, repos, linked accounts, emails from the organization's profile README.
 
 ### Pivot
@@ -86,6 +87,7 @@ Any github.com link works too.
 | Addresses run through GitHub's commit search × commits each | 2 × 300 | 4 × 500 | 10 × 1,000 |
 | Commits behind the commit-hours heatmap | 100 | 300 | 1,000 |
 | Followers, following, org members in the graph | 50 | 50 | 100 |
+| Starred repos, when asked from the graph view | 100 | 300 | 1,000 |
 | A repo's addresses whose GitHub account is looked up | 300 | 3,000 | 30,000 |
 | Renamed accounts followed / profile keys compared | 30 / 10 | 300 / 30 | 1,000 / 100 |
 

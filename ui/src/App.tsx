@@ -43,6 +43,7 @@ import {
   startAnalysis,
   startConsensus,
   startGitHubSearch,
+  startStarred,
   token,
   type Analysis,
   type Page,
@@ -315,7 +316,11 @@ function Graph() {
   useEffect(() => {
     if (!state) return
     setPending((p) => {
-      const next = new Set([...p].filter((t) => (t.startsWith("github:") ? !state.searches?.[t.slice(7)] : !state.jobs[t])))
+      const next = new Set(
+        [...p].filter((t) =>
+          t.startsWith("github:") ? !state.searches?.[t.slice(7)] : t.startsWith("starred:") ? !state.starred?.[t.slice(8)] : !state.jobs[t],
+        ),
+      )
       return next.size === p.size ? p : next
     })
     setAnalyzing((m) => {
@@ -379,6 +384,21 @@ function Graph() {
           }
         }
         refresh()
+      },
+      starred: async (login) => {
+        const key = `starred:${login.toLowerCase()}`
+        setPending((p) => new Set(p).add(key))
+        try {
+          await startStarred(login, analysisDepth)
+          refresh()
+        } catch (e) {
+          setPending((p) => {
+            const next = new Set(p)
+            next.delete(key)
+            return next
+          })
+          setToast(e instanceof Error ? e.message : String(e))
+        }
       },
       analyzeReady: state?.analyze ?? false,
       analyze: async (target, from) => {

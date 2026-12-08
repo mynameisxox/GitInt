@@ -140,8 +140,17 @@ export interface PersonCard {
   emails: Ident[]
   /** Its analysis started from the page, if any. */
   analysis: Work | null
+  /** An analyzed user only: the repos it starred, listed on demand (null otherwise). */
+  starred: StarredState | null
   /** The page it was found on: where its own page will hang. */
   from: string | null
+}
+
+/** Listing the repos a user starred: not asked yet, running, failed, or done (its card shows them). */
+export interface StarredState {
+  state: "idle" | "running" | "failed" | "done"
+  error: string
+  found: number
 }
 
 export interface OrgCard {
@@ -182,6 +191,8 @@ export interface ListItem {
   url: string | null
   avatar: string | null
   detail: string | null
+  /** More about the detail, on hover. */
+  detailTitle?: string
   /** A repo forked from another: GitHub's fork icon before its name. */
   fork: boolean
   /** A repo's last push, as a badge after its name. */
@@ -214,7 +225,7 @@ export interface ListCard {
   kind: "list"
   id: string
   title: string
-  icon: "followers" | "following" | "members" | "repos" | "gists"
+  icon: "followers" | "following" | "members" | "repos" | "gists" | "starred"
   total: number
   note: string | null
   items: ListItem[]
@@ -313,6 +324,7 @@ const REL_LABEL: Record<string, string> = {
   follows: "follows",
   followed_by: "follower",
   owns: "owns",
+  starred: "starred",
 }
 
 export function buildView(state: SessionState, opts: ViewOptions): View {
@@ -447,6 +459,15 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     return null
   }
 
+  const starredOf = (login: string, raw: any): StarredState => {
+    const low = login.toLowerCase()
+    const job = state.starred?.[low] ?? null
+    const found = Array.isArray(raw?.repos) ? raw.repos.length : 0
+    if (job?.state === "running" || (!job && opts.pending.has(`starred:${low}`))) return { state: "running", error: "", found }
+    if (job?.state === "failed") return { state: "failed", error: job.error, found }
+    return { state: raw ? "done" : "idle", error: "", found }
+  }
+
   const cards = new Map<string, Card>()
 
   function personCard(e: Entity): PersonCard {
@@ -510,6 +531,7 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       url: a.url ?? (login && !gone ? `https://github.com/${login}` : null),
       bio: a.bio ?? null,
       analyzed: pageIds.has(e.id),
+      starred: pageById.get(e.id)?.kind === "user" && login ? starredOf(login, a.starred) : null,
       bot: !login && emails.length > 0 && emails.every((m) => !m.pivotable),
       former,
       gone,
@@ -739,6 +761,46 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
     return id
   }
 
+  /** The repos a user starred, the latest starred first, when it was asked for. */
+  const starredList = (owner: Entity, from: string) => {
+    const raw = owner.attrs.starred
+    if (!raw || !Array.isArray(raw.repos)) return null
+    const id = `list:${owner.id}:starred`
+    const items: ListItem[] = raw.repos.flatMap((s: any) => {
+      const r = entities.get(`repo:${String(s.repo).toLowerCase()}`)
+      if (!r) return []
+      const at = s.at ? String(s.at).slice(0, 10) : null
+      return [{
+        key: r.id,
+        label: r.value,
+        url: r.attrs.url ?? `https://github.com/${r.value}`,
+        avatar: avatarOf(r.value.split("/")[0], 40),
+        // The full name takes the room: when it was starred at the end, the rest on hover.
+        detail: at,
+        detailTitle: [
+          [at ? `Starred on ${at}` : null, r.attrs.stars != null ? `★ ${fmt(r.attrs.stars)}` : null, r.attrs.language].filter(Boolean).join(" · "),
+          r.attrs.description,
+        ].filter(Boolean).join("\n"),
+        fork: Boolean(r.attrs.fork),
+        pushed: null,
+        opened: openedRepos.has(r.value.toLowerCase()),
+        target: { kind: "repo" as const, value: r.value },
+        analysis: analysisOf("repo", r.value),
+      }]
+    })
+    cards.set(id, {
+      kind: "list",
+      id,
+      title: "Starred",
+      icon: "starred",
+      total: items.length,
+      note: raw.more ? `latest ${fmt(items.length)} read` : null,
+      items,
+      from,
+    })
+    return id
+  }
+
   const secretsCard = (repo: Entity, under: TreeNode) => {
     const secrets = linked(repo.id, "secret")
     if (!secrets.length) return
@@ -832,6 +894,8 @@ export function buildView(state: SessionState, opts: ViewOptions): View {
       if (r) place(r, node)
       const g = gistList(main, page.name)
       if (g) place(g, node)
+      const s = page.kind === "user" ? starredList(main, page.name) : null
+      if (s) place(s, node)
       const leaked = linked(main.id, "gist").flatMap((x) => linked(x.id, "secret"))
       if (leaked.length) {
         const id = `secrets:${main.id}:gists`
@@ -963,6 +1027,7 @@ function pendingAccount(id: string, login: string, analysis: Work | null): Perso
     usernames: [],
     emails: [],
     analysis,
+    starred: null,
     from: null,
   }
 }

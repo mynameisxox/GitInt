@@ -68,6 +68,9 @@ class Session:
     # GitHub's commit search on an email the analysis of its account left out,
     # by lowercased address. Results go in `pivots`, with Consensus's.
     searches: dict[str, Job] = field(default_factory=dict)
+    # The repos a user opened as a page starred, by lowercased login. Results go
+    # in `pivots` too.
+    starred: dict[str, Job] = field(default_factory=dict)
     analyses: dict[str, Analysis] = field(default_factory=dict)
     config: "Config | None" = None
     # The graph view's layout (cards moved by hand, zones), kept here so a reload
@@ -252,6 +255,44 @@ class Session:
                 found = search_email(api, job.target, pages=pages)
             with self.lock:
                 record_search(self.pivots, job.target, found)
+                job.found = len(found["repos"])
+                job.state = "done"
+        except Exception as exc:  # the thread must always end the job
+            job.state, job.error = "failed", str(exc) or exc.__class__.__name__
+
+    # ---- the repos a user starred, from the web view ----
+
+    def start_starred(self, target: str, depth: str | None = None) -> Job:
+        """List the repos `target` (a user opened as a page) starred, in the
+        background, as many as `depth` says; raises LookupError or RuntimeError."""
+        if self.config is None:
+            raise RuntimeError("starred repositories are not available in this run")
+        users = {p.name.lower(): p.name for p in list(self.pages) if p.kind == "user"}
+        login = users.get(target.strip().lower())
+        if login is None:
+            raise LookupError("not a user opened in this session")
+        depth = depth or self.config.depth
+        if depth not in depths.DEPTHS:
+            raise LookupError("depth: fast, standard or deep")
+        key = login.lower()
+        with self.lock:
+            job = self.starred.get(key)
+            if job and job.state == "running":
+                return job
+            job = self.starred[key] = Job(login, deep=depth == "deep")
+        threading.Thread(target=self._starred, args=(job, depth), daemon=True).start()
+        return job
+
+    def _starred(self, job: Job, depth: str) -> None:
+        from .github import GitHubAPI
+        from .pivot.starred import fetch_starred, record_starred
+
+        try:
+            with GitHubAPI(self.config.github_token) as api:
+                limit = depths.for_api(depths.get(depth), api).starred_listed
+                found = fetch_starred(api, job.target, limit)
+            with self.lock:
+                record_starred(self.pivots, job.target, found)
                 job.found = len(found["repos"])
                 job.state = "done"
         except Exception as exc:  # the thread must always end the job
