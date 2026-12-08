@@ -222,6 +222,29 @@ class GitHubAPI:
             page += 1
         return out[:limit]
 
+    def user_starred(self, login: str, limit: int = 300) -> tuple[list[dict], bool]:
+        """The repos an account starred, the latest starred first, each as
+        {"starred_at", "repo"}; and whether it starred more than `limit`."""
+        out: list[dict] = []
+        page = 1
+        while len(out) <= limit:
+            r = self._get(f"/users/{login}/starred", per_page=100, page=page,
+                          headers={"Accept": "application/vnd.github.star+json"})
+            if r.status_code == 404:
+                raise LookupError(f"account not found: {login}")
+            if r.status_code != 200:
+                if out:
+                    break
+                raise RuntimeError(f"GitHub answered {r.status_code}")
+            batch = r.json()
+            if not isinstance(batch, list) or not batch:
+                break
+            out.extend(s for s in batch if isinstance(s, dict) and isinstance(s.get("repo"), dict))
+            if len(batch) < 100:
+                break
+            page += 1
+        return out[:limit], len(out) > limit
+
     def gist_history(self, gid: str) -> tuple[str | None, dict[str, str]] | None:
         """Who made a gist's revisions: (the account it was forked from, or
         None; revision sha -> login). None if GitHub didn't answer."""

@@ -6,7 +6,8 @@ the Host header (DNS rebinding), and the API needs the per-launch token, which
 only travels in the URL fragment GitInt prints (never sent to the server by the
 browser, never in logs). Consensus only runs on emails and usernames already in
 the session, with a fixed argv; GitHub's commit search only on the emails of
-its accounts; analyses only on accounts and repos already in it.
+its accounts; the starred repos only of the users opened as pages; analyses
+only on accounts and repos already in it.
 """
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ def state(session: Session) -> dict:
     with session.lock:
         jobs = {k: asdict(j) for k, j in session.jobs.items()}
         searches = {k: asdict(j) for k, j in session.searches.items()}
+        starred = {k: asdict(j) for k, j in session.starred.items()}
         analyses = {k: asdict(a) for k, a in session.analyses.items()}
     return {
         "pages": [{"kind": p.kind, "name": p.name, "parent": p.parent,
@@ -57,6 +59,7 @@ def state(session: Session) -> dict:
         "contributions": session.contributions(),
         "jobs": jobs,
         "searches": searches,
+        "starred": starred,
         "analyses": analyses,
         "analyze": session.config is not None,
         "depth": session.config.depth if session.config else None,
@@ -135,8 +138,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.FORBIDDEN, b"bad host", "text/plain")
         if not self._token_ok():
             return self._json(HTTPStatus.UNAUTHORIZED, {"error": "bad token"})
-        if self.path not in ("/api/consensus", "/api/github-search", "/api/analyze", "/api/grep",
-                             "/api/layout", "/api/save"):
+        if self.path not in ("/api/consensus", "/api/github-search", "/api/starred", "/api/analyze",
+                             "/api/grep", "/api/layout", "/api/save"):
             return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
         limit = _MAX_LAYOUT if self.path == "/api/layout" else _MAX_BODY
         try:
@@ -170,6 +173,8 @@ class _Handler(BaseHTTPRequestHandler):
                 job = session.start_consensus(target, deep)
             elif self.path == "/api/github-search":
                 job = session.start_github_search(target, depth)
+            elif self.path == "/api/starred":
+                job = session.start_starred(target, depth)
             else:
                 job = session.start_analysis(kind, target, parent, grep, depth)
         except LookupError as exc:

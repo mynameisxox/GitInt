@@ -16,12 +16,12 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/graph-dark.png">
-    <img alt="The graph view: an account, what Consensus found for its username, its repo and the repo's contributors" src="docs/media/graph-light.png">
+    <img alt="The graph view: an account and its commit hours, what Consensus found for its username, its repo and the repo's contributors" src="docs/media/graph-light.png">
   </picture>
 </p>
 
 <p align="center">
-  <img alt="gitint user octocat in the terminal: profile, emails, keys, followers, repos, and the menu to pivot from" src="docs/media/cli.png" width="820">
+  <img alt="gitint user octocat in the terminal: profile, emails, keys, followers, repos, and the other repos its email committed to" src="docs/media/cli.png" width="820">
 </p>
 
 > Built for security researchers and OSINT investigators. **Only use it on targets you are authorized to investigate.**
@@ -66,6 +66,7 @@ Any github.com link works too.
 - **When they commit**: a heatmap of weekdays and hours in their own local time, to read their timezone and habits.
 - **Former logins**, recovered from their old noreply addresses.
 - **Profile and network**: SSH and GPG keys, organizations, followers and following, repos.
+- **Starred repos**, on demand from a user's card in the graph view (*Explore starred repositories*): the latest starred first, with when, each one ready to analyze.
 - **Organizations**: public members, repos, linked accounts, emails from the organization's profile README.
 
 ### Pivot
@@ -86,6 +87,7 @@ Any github.com link works too.
 | Addresses run through GitHub's commit search × commits each | 2 × 300 | 4 × 500 | 10 × 1,000 |
 | Commits behind the commit-hours heatmap | 100 | 300 | 1,000 |
 | Followers, following, org members in the graph | 50 | 50 | 100 |
+| Starred repos, when asked from the graph view | 100 | 300 | 1,000 |
 | A repo's addresses whose GitHub account is looked up | 300 | 3,000 | 30,000 |
 | Renamed accounts followed / profile keys compared | 30 / 10 | 300 / 30 | 1,000 / 100 |
 
@@ -115,9 +117,13 @@ While GitInt runs, a local page draws everything you explore and follows you fro
 
 <img alt="A Consensus lookup on a username" src="docs/media/consensus.gif" width="820">
 
+- **Starred repos** of a user: *Explore starred repositories*, at the bottom of its card, lists them in a *Starred* card, the latest starred first. Each one can be analyzed from there.
+
+<img alt="Listing the repos octocat starred, then its Starred card" src="docs/media/starred.gif" width="820">
+
 - **Contributors** sit in a paged grid you can filter: **pull a card out** and it stays where you drop it.
 
-<img alt="Pulling a contributor out of the grid" src="docs/media/drag.gif" width="560">
+<img alt="Pulling a contributor out of the grid" src="docs/media/drag.gif" width="660">
 
 - **Zones** group cards: pick *Zone* or a color at the bottom and draw one. Its cards move with it; give it a title, a color, any size. It keeps that size: drag an edge to make room.
 - **Save** (top right, or Cmd/Ctrl+S) keeps the whole session, layout included. `gitint saves` reopens one exactly as you left it.

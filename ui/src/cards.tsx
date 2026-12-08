@@ -19,6 +19,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
+  Star,
   UserRound,
   UserRoundCheck,
   Users,
@@ -40,6 +41,7 @@ import type {
   SearchSection,
   SignKey,
   SecretsCard,
+  StarredState,
   Target,
   Work,
 } from "./model"
@@ -55,6 +57,8 @@ export interface CardActions {
   consensusReady: boolean
   /** Searches GitHub for the commits each of these emails authored. */
   githubSearch: (targets: string[]) => void
+  /** Lists the repos an analyzed user starred: they show in a Starred card under it. */
+  starred: (login: string) => void
   /** Starts GitInt's analysis of an account or repo; its page hangs from `from`. */
   analyze: (target: Target, from: string | null) => void
   analyzeReady: boolean
@@ -537,7 +541,54 @@ function Person({ card, actions }: { card: PersonCard; actions: CardActions }) {
         </Section>
       ) : null}
       <Idents usernames={card.usernames} emails={card.emails} actions={actions} />
+      {card.starred && card.login ? <StarredFooter id={card.id} login={card.login} starred={card.starred} actions={actions} /> : null}
     </Shell>
+  )
+}
+
+/**
+ * At the bottom of an analyzed user's card: list the repos it starred (public,
+ * like its followers). Once listed, they are in its Starred card: this brings
+ * it into view.
+ */
+function StarredFooter({ id, login, starred, actions }: { id: string; login: string; starred: StarredState; actions: CardActions }) {
+  const base = "flex h-8 w-full items-center justify-center gap-1.5 border-t border-line text-caption font-medium"
+  if (starred.state === "running")
+    return (
+      <div className={`${base} text-fg-muted`} role="status">
+        <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin-slow" />
+        Listing starred repositories…
+      </div>
+    )
+  if (starred.state === "done" && !starred.found)
+    return (
+      <div className={`${base} text-fg-subtle`}>
+        <Star aria-hidden="true" className="size-3.5" strokeWidth={2} />
+        No starred repositories
+      </div>
+    )
+  const failed = starred.state === "failed"
+  const done = starred.state === "done"
+  return (
+    <button
+      type="button"
+      onClick={() => (done ? actions.focus([`list:${id}:starred`]) : actions.starred(login))}
+      title={
+        failed
+          ? `Listing failed: ${starred.error || "unknown error"}. Click to try again.`
+          : done
+            ? "Show its Starred card"
+            : `List the public repos ${login} starred, the latest first: what it works on, uses and follows`
+      }
+      className={`press nodrag ${base} hover:bg-hover ${failed ? "text-danger" : "text-fg-muted hover:text-fg"}`}
+    >
+      {failed ? (
+        <RotateCw aria-hidden="true" className="size-3.5" strokeWidth={2} />
+      ) : (
+        <Star aria-hidden="true" className="size-3.5 fill-star text-star" strokeWidth={2} />
+      )}
+      {failed ? "Retry starred repositories" : done ? `Show starred · ${fmt(starred.found)}` : "Explore starred repositories"}
+    </button>
   )
 }
 
@@ -684,21 +735,26 @@ function ScanSection({ scan }: { scan: RepoCard["scan"] }) {
   )
 }
 
-const LIST_ICONS = { followers: Users, following: Users, members: Users, repos: BookMarked, gists: FileCode }
+const LIST_ICONS = { followers: Users, following: Users, members: Users, repos: BookMarked, gists: FileCode, starred: Star }
 
 function List({ card, actions }: { card: ListCard; actions: CardActions }) {
   const [open, setOpen] = useState(false)
   // Clicking an item picks it: what can be done with it shows at the bottom.
   const [picked, setPicked] = useState<string | null>(null)
   const Icon = LIST_ICONS[card.icon]
-  const limit = card.icon === "repos" || card.icon === "gists" ? 8 : 12
+  const rows = card.icon === "repos" || card.icon === "starred"
+  const limit = rows || card.icon === "gists" ? 8 : 12
   const items = open ? card.items : card.items.slice(0, limit)
   const chosen = card.items.find((i) => i.key === picked) ?? null
   const pick = (key: string) => setPicked((k) => (k === key ? null : key))
   return (
     <Shell>
       <div className="flex items-center gap-2 px-3.5 pt-3 pb-2">
-        <Icon aria-hidden="true" className="size-4 text-fg-subtle" strokeWidth={1.75} />
+        <Icon
+          aria-hidden="true"
+          className={`size-4 ${card.icon === "starred" ? "fill-star text-star" : "text-fg-subtle"}`}
+          strokeWidth={1.75}
+        />
         <span className="font-semibold text-fg">{card.title}</span>
         <span className="tabular text-fg-subtle">{fmt(card.total)}</span>
         {card.note ? <span className="ml-auto text-caption text-fg-subtle">{card.note}</span> : null}
@@ -709,7 +765,7 @@ function List({ card, actions }: { card: ListCard; actions: CardActions }) {
             <GistRow key={i.key} item={i} />
           ))}
         </ul>
-      ) : card.icon === "repos" ? (
+      ) : rows ? (
         items.length ? (
           <ul className="px-2 pb-2">
             {items.map((i) => (
@@ -865,7 +921,7 @@ function RepoRow({ item, from, actions }: { item: ListItem; from: string | null;
               {fmt(item.commits.n)}
             </span>
           ) : null}
-          {item.detail}
+          {item.detailTitle ? <span title={item.detailTitle}>{item.detail}</span> : item.detail}
         </span>
       )}
       <span className={`hidden shrink-0 items-center gap-1 group-focus-within:flex group-hover:flex ${running ? "" : "ml-auto"}`}>
