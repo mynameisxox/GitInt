@@ -1,0 +1,83 @@
+name: Bug report
+description: GitInt crashes, errors out or does not behave as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Search the [existing issues](https://github.com/mynameisxox/GitInt/issues?q=is%3Aissue) first.
+        A wrong or missing finding (secret, email, account) is a **Wrong result** instead, there is a template for it.
+        **Redact tokens, secrets and personal data** from anything you paste.
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation method
+      options:
+        - pipx (from git)
+        - pip
+        - From source
+        - Other (say below)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: GitInt version
+      description: |
+        `pipx list` shows it for a pipx install. From source, the commit: `git rev-parse --short HEAD`.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS and Python version
+      placeholder: macOS 15 / Python 3.12, Ubuntu 24.04 / Python 3.11, Windows 11 / Python 3.13…
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI (gitint repo / user / org)
+        - Graph view (web UI)
+        - Secret scan (TruffleHog, Gitleaks)
+        - Pivot (Consensus, commit search, starred repos)
+        - Installing the external tools
+        - Saves
+        - Other (say below)
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command you ran. A public target that reproduces the bug helps a lot.
+      render: shell
+      placeholder: gitint repo owner/repo --depth deep
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What you expected, and what happened instead.
+      placeholder: |
+        I expected {expected result}.
+        Instead, {actual result}.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output or traceback
+      description: The error, or the end of the output. For the graph view, the errors of the browser console (F12).
+      render: text
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Code of Conduct
+      description: By submitting this issue, you agree to follow our [Code of Conduct](https://github.com/mynameisxox/GitInt/blob/master/CODE_OF_CONDUCT.md).
+      options:
+        - label: I agree to follow this project's Code of Conduct
+          required: true

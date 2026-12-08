@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest a feature, a new pivot or an integration
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A short, specific title helps others find and upvote your idea. Check [IDEAS.md](https://github.com/mynameisxox/GitInt/blob/master/IDEAS.md) first, it may already be planned.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What you would like GitInt to do, and the investigation it would help with.
+      placeholder: I'd like GitInt to … so that I can …
+    validations:
+      required: true
+  - type: textarea
+    id: tool
+    attributes:
+      label: Tool or data source
+      description: If it relies on an external tool or API, link it (and its license).
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Code of Conduct
+      description: By submitting this issue, you agree to follow our [Code of Conduct](https://github.com/mynameisxox/GitInt/blob/master/CODE_OF_CONDUCT.md).
+      options:
+        - label: I agree to follow this project's Code of Conduct
+          required: true
